@@ -406,12 +406,7 @@ def probabilities(ok: Dict[str, Any]) -> Dict[str, Dict[str, float]]:
 
 
 def test__load_model(network: str) -> None:
-    response = call(
-        network,
-        "load_model",
-        f'(record {{ args = vec {{"--model"; "models/model.gguf"; {model()["load_args"]}}} }})',
-    )
-    assert "Model succesfully loaded into memory." in response
+    assert "Model succesfully loaded into memory." in load(network)
 
 
 def test__access(
@@ -451,14 +446,38 @@ def test__validation(network: str) -> None:
 
 
 def test__question_over_the_budget(network: str) -> None:
-    set_budget(network, 10)
+    """kev: a question over the budget is an error. laya: a pass over the
+    budget runs in windows of encoder layers over several calls, and gets the
+    same probabilities as one pass; only a question over the budget in one
+    encoder layer is an error."""
     request = flat(model()["state"], {"intent": model()["questions"]["intent"]})
+    if is_kev():
+        set_budget(network, 10)
+        r = decide(network, request)
+        assert (
+            "Err" in r
+            and "more than one update call can evaluate (max_tokens_update = 10)"
+            in r["Err"]["Other"]
+        ), r
+        return
+    set_budget(network, 1)
     r = decide(network, request)
     assert (
         "Err" in r
-        and "more than one update call can evaluate (max_tokens_update = 10)"
-        in r["Err"]["Other"]
+        and "more than one update call can evaluate in one encoder layer "
+        "(max_tokens_update = 1)" in r["Err"]["Other"]
     ), r
+
+    set_budget(network, 0)
+    request["scope"] = [f"onepass{int(time.time())}"]
+    one_pass = decide_all(network, request)
+    assert len(one_pass) == 1, one_pass
+    set_budget(network, 10)
+    request["scope"] = [f"windows{int(time.time())}"]
+    windows = decide_all(network, request)
+    assert len(windows) > 1, windows
+    assert all(w["input_tokens"] <= 10 for w in windows), windows
+    assert probabilities(windows[-1]) == probabilities(one_pass[-1])
 
 
 def test__decisions_match_llama_server(network: str) -> None:
@@ -658,11 +677,7 @@ def test__reset_budget(network: str) -> None:
 
 
 def test__run_decision_full_equals_loop(network: str) -> None:
-    """One run_decision_full call answers what the run_decision loop answers.
-
-    A model whose single forward pass does not fit a message after a yield
-    (Laya) gets an error that points to run_decision, not a trap.
-    """
+    """One run_decision_full call answers what the run_decision loop answers."""
     m = model()
     set_budget(network, 0 if is_kev() else m["budget"])
     request = flat(m["state"], m["questions"])
@@ -671,11 +686,6 @@ def test__run_decision_full_equals_loop(network: str) -> None:
 
     request["scope"] = [f"full{int(time.time())}"]
     r = decide(network, request, method="run_decision_full")
-    if os.environ.get("DECISION_MODEL", "julia-1") == "laya":
-        # Laya must get the error, and only Laya: any other model must succeed
-        assert "Err" in r, r
-        assert "run_decision" in str(r["Err"]) and "Reject" not in str(r["Err"]), r
-        return
     assert "Ok" in r, r
     ok = r["Ok"]
     assert ok["pending"] == [], ok
@@ -690,8 +700,8 @@ def test__run_decision_full_equals_loop(network: str) -> None:
 def test__no_budget_never_traps(network: str) -> None:
     """max_tokens_update = 0 (no cap): each call stops before the instruction
     limit, so the loop and run_decision_full answer what the budgeted loop does.
-    A laya pass too large for one message is an Err once the model's rate is
-    measured; the first pass after load_model is not checked (it can trap).
+    laya: a pass too large for one message runs in windows of encoder layers
+    over several messages, sized by their cost measured on the model.
     """
     m = model()
     request = flat(m["state"], m["questions"])
@@ -709,19 +719,155 @@ def test__no_budget_never_traps(network: str) -> None:
 
     request["scope"] = [f"nocapfull{int(time.time())}"]
     r = decide(network, request, method="run_decision_full")
-    if os.environ.get("DECISION_MODEL", "julia-1") == "laya":
-        # the first step answers a question; the callback after the yield
-        # cannot fit the next one
-        assert "Err" in r and "Reject" not in str(r["Err"]), r
-        assert "needs more instructions than a step after a yield has" in str(
-            r["Err"]
-        ), r
-        # a single pass known to need more than one update call is an error,
-        # not a trap (the rate is measured by the calls above)
-        long_q = {"intent": dict(m["questions"]["intent"])}
-        long_q["intent"]["instructions"] = " ".join(["Read the message carefully."] * 12)
-        r = decide(network, flat(m["state"], long_q))
-        assert "Err" in r and "more than one update call has" in str(r["Err"]), r
-        return
     assert "Ok" in r, r
     assert probabilities(r["Ok"]) == probabilities(budgeted)
+
+    if not is_kev():
+        # a question too long for one message (Julia-1: ~210 tokens, Laya: ~35)
+        request = long_request(f"long{int(time.time())}")
+        r = decide(network, request, method="run_decision_full")
+        assert "Ok" in r and r["Ok"]["pending"] == [], r
+        assert r["Ok"]["input_tokens"] > 210, r["Ok"]["input_tokens"]
+
+        # the same answer from windows of another size: the budgeted loop
+        set_budget(network, m["budget"])
+        request["scope"] = [f"longloop{int(time.time())}"]
+        windows = decide_all(network, request)
+        assert len(windows) > 1, windows
+        assert all(x["input_tokens"] <= m["budget"] for x in windows), windows
+        assert probabilities(windows[-1]) == probabilities(r["Ok"])
+        set_budget(network, 0)
+
+
+def long_request(scope: str, repeats: int = 20) -> Dict[str, Any]:
+    """The intent question about a long state (`repeats` x LAYA_STATE, 20: ~240
+    tokens): over one message for Julia-1 and Laya, so its pass runs in windows
+    of encoder layers. The state makes it long: the model's template cuts the
+    instructions and options to its max_head_tokens."""
+    m = model()
+    request = flat(
+        " ".join([LAYA_STATE] * repeats), {"intent": m["questions"]["intent"]}
+    )
+    request["scope"] = [scope]
+    return request
+
+
+def test__question_too_long_for_the_head(network: str) -> None:
+    """Laya: the decision head runs over every token in one window. A question
+    for which that cannot fit a message is an Err that says so, before any
+    window runs (the head's cost is measured on a probe first)."""
+    if os.environ.get("DECISION_MODEL") != "laya":
+        return
+    set_budget(network, 0)
+    r = decide(
+        network,
+        long_request(f"toolong{int(time.time())}", 40),
+        method="run_decision_full",
+    )
+    assert "Err" in r, r
+    assert "tokens: its decision head needs about" in r["Err"]["Other"], r
+    assert "more than a message has; shorten the state" in r["Err"]["Other"], r
+
+
+def load(network: str, extra_args: str = "") -> str:
+    """Loads the test's model, with `extra_args` (Candid text items)."""
+    return call(
+        network,
+        "load_model",
+        f'(record {{ args = vec {{"--model"; "models/model.gguf"; {model()["load_args"]}{extra_args}}} }})',
+    )
+
+
+def test__bad_pass_store(network: str) -> None:
+    """--decision-pass-store takes file or memory; anything else, or no value,
+    is a BadRequest, and the loaded model stays."""
+    for extra in ('; "--decision-pass-store"; "disk"', '; "--decision-pass-store"'):
+        response = load(network, extra)
+        assert "--decision-pass-store: must be file or memory" in response, response
+        assert "status_code = 400" in response, response
+    request = flat(model()["state"], {"intent": model()["questions"]["intent"]})
+    r = decide(network, request, method="run_decision_full")
+    assert "Ok" in r and r["Ok"]["pending"] == [], r
+
+
+def test__two_callers_keep_their_own_passes(
+    network: str, identity_non_controller: Dict[str, str]
+) -> None:
+    """File store (the default): the passes of two callers over the same
+    request run in windows side by side, each continuing its own."""
+    if is_kev():
+        return
+    m = model()
+    request = flat(m["state"], {"intent": m["questions"]["intent"]})
+    request["scope"] = [f"onepass2{int(time.time())}"]
+    set_budget(network, 0)
+    one_pass = decide_all(network, request)[-1]
+
+    set_budget(network, m["budget"] // 3)
+    request["scope"] = [f"twocallers{int(time.time())}"]
+    other = identity_non_controller["identity"]
+    assert "Ok" in call(network, "set_access", "(record { level = 1 : nat16 })")
+    try:
+        a = decide(network, request)
+        b = decide(network, request, identity=other)
+        assert a["Ok"]["pending"] and b["Ok"]["pending"], (a, b)
+        for who in (None, other):
+            for _ in range(30):
+                r = decide(network, request, identity=who)
+                assert "Ok" in r, r
+                if not r["Ok"]["pending"]:
+                    break
+            assert r["Ok"]["pending"] == [], r
+            assert probabilities(r["Ok"]) == probabilities(one_pass), who
+    finally:
+        call(network, "set_access", "(record { level = 0 : nat16 })")
+        set_budget(network, 0)
+
+
+def test__memory_pass_store(network: str) -> None:
+    """--decision-pass-store memory: the same answers as the file store, for
+    the windowed loop and run_decision_full. kev ignores the option."""
+    m = model()
+    if is_kev():
+        assert "Model succesfully loaded into memory." in load(
+            network, '; "--decision-pass-store"; "memory"'
+        )
+        r = decide(
+            network, flat(m["state"], m["questions"]), method="run_decision_full"
+        )
+        assert "Ok" in r and r["Ok"]["pending"] == [], r
+        assert "Model succesfully loaded into memory." in load(network)
+        return
+
+    # the file store first
+    set_budget(network, 0)
+    file_long = decide(
+        network, long_request(f"filelong{int(time.time())}"), method="run_decision_full"
+    )
+    assert "Ok" in file_long, file_long
+    request = flat(m["state"], {"intent": m["questions"]["intent"]})
+    request["scope"] = [f"fileone{int(time.time())}"]
+    one_pass = decide_all(network, request)[-1]
+
+    assert "Model succesfully loaded into memory." in load(
+        network, '; "--decision-pass-store"; "memory"'
+    )
+    try:
+        set_budget(network, m["budget"] // 3)
+        request["scope"] = [f"memloop{int(time.time())}"]
+        windows = decide_all(network, request)
+        assert len(windows) > 1, windows
+        assert probabilities(windows[-1]) == probabilities(one_pass)
+
+        set_budget(network, 0)
+        r = decide(
+            network,
+            long_request(f"memlong{int(time.time())}"),
+            method="run_decision_full",
+        )
+        assert "Ok" in r and r["Ok"]["pending"] == [], r
+        assert probabilities(r["Ok"]) == probabilities(file_long["Ok"])
+        assert r["Ok"]["input_tokens"] == file_long["Ok"]["input_tokens"]
+    finally:
+        set_budget(network, 0)
+        assert "Model succesfully loaded into memory." in load(network)

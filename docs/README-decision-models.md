@@ -3,12 +3,14 @@
 > **Status: available since llama_cpp_canister v0.20.0** (llama.cpp b11476, `run_decision`
 > endpoint), verified on a local replica with Julia-1 and Laya. **Kev-0.8B** (the state,
 > up to ~4,000 tokens, is stored over several calls; each question must still fit in one
-> call) since v0.21.0. This document describes the technology, what
+> call) since v0.21.0. A Julia-1 or Laya question that does not fit one call runs in
+> windows of encoder layers over several (see
+> [Long questions](#long-questions-windows-of-encoder-layers)). This document describes the technology, what
 > upstream llama.cpp ships, the canister design, and the measured results.
 >
 > Step-by-step model guides:
-> - [README-decision-model-julia-1.md](README-decision-model-julia-1.md): Julia-1, 144M, 50+ languages, ~210 tokens per question
-> - [README-decision-model-Laya.md](README-decision-model-Laya.md): Laya, 421M, English, 33 tokens per question
+> - [README-decision-model-julia-1.md](README-decision-model-julia-1.md): Julia-1, 144M, 50+ languages, ~210 tokens per question per call
+> - [README-decision-model-Laya.md](README-decision-model-Laya.md): Laya, 421M, English, 33 tokens per question per call
 > - [README-decision-model-kev-0.8b.md](README-decision-model-kev-0.8b.md): Kev-0.8B, 0.8B, English, the state is stored once and every question costs only its own tokens
 
 ## What a decision model is
@@ -169,8 +171,8 @@ be chosen per model.
 
 | Model    | Fit               | Why                                                                                                          |
 |----------|-------------------|--------------------------------------------------------------------------------------------------------------|
-| Julia-1  | yes, primary      | 168 MB; ~170-180 M instructions per token: ~210 tokens per question per call                                 |
-| Laya     | yes, compact      | 449 MB; ~1.2 B instructions per token: 33 tokens per question per call                                       |
+| Julia-1  | yes, primary      | 168 MB; ~170-180 M instructions per token: ~210 tokens per call, a longer question over several calls        |
+| Laya     | yes, compact      | 449 MB; ~1.05 B instructions per token: 33 tokens per call, up to ~390 over several calls                    |
 | Kev-0.8B | yes, stored state | 812 MB; ~1.4 B instructions per token: the state is stored ~24 tokens per call, then ~22 tokens per question |
 | Kev-4B   | no                | 3.0 GB gguf: over the ~2 GiB a single message can read from stable memory (`IC0524`)                         |
 | lev      | no                | same as Kev-4B                                                                                               |
@@ -184,17 +186,50 @@ Julia-1 and Laya share the `laya` decision type, so one code path in the
 canister serves both. Kev-0.8B is the only `kev` model small enough; the other
 Kev models are 3 GB and up.
 
-## The main constraint: one question, one call
+## Long questions: windows of encoder layers
 
 The canister normally processes a long prompt across several update calls. Each
 call ingests a chunk and saves the KV cache in the prompt cache file, and the
 next call continues from there.
 
-An encoder cannot do that. Attention is bidirectional and there is no KV cache:
-the whole sequence of a question goes through `llama_decode` in one batch, so a
-question must fit within **one update call's instruction limit** (40 B
-instructions). This sets the maximum size of a question (instructions + options +
-state): measured ~210 tokens for Julia-1 and 33 tokens for Laya.
+An encoder cannot split its tokens like that. Attention is bidirectional and there
+is no KV cache: every token of a question attends to every other one, in every
+layer. A question that does not fit one update call's instruction limit (40 B
+instructions; ~210 tokens for Julia-1, 33 for Laya) is split **by layer** instead:
+
+- **Windows:** a call runs as many encoder layers as fit, over all the tokens of the
+  question, and keeps the hidden state after the last one: one row of floats per token
+  (200 tokens of Julia-1: 300 KB). The next call, or the next step of a
+  `run_decision_full`, continues with the next layer. After the last encoder layer,
+  in the same window or in one of its own, the decision head answers the question.
+  The head runs only for the question's type (choice, score or noul), the one score
+  the canister reads, which makes every Julia-1 and Laya question ~14% cheaper.
+- **Same answers:** the windows run the same operations on the same values as one
+  pass, so the answer is identical, bit for bit.
+- **What fits:** each call measures what encoder layers and the head cost on the
+  loaded model, and runs the most that fit. The first long question after a
+  `load_model` measures the head on a probe of 32 tokens first. A question that a call
+  can answer in one pass waits for the next call instead of being split.
+- **The token budget:** for a Julia-1 or Laya model, `max_tokens_update` counts a window
+  of k encoder layers over n tokens as n x k / (encoder layers) tokens. A question longer
+  than the budget runs over several calls; only one longer than the budget in a single
+  encoder layer is an `Err`.
+- **The limit:** the head runs over every token of the question in one window, so it
+  has to fit one message (34 B instructions). With Laya that is ~390 tokens: a longer
+  question gets an `Err` that says so, before any window runs. Julia-1's head is much
+  cheaper. A question also has to fit the loaded `--ubatch-size` (and `--ctx-size`).
+
+Where the hidden state is kept between calls is chosen with a canister option of
+`load_model` (not a llama.cpp option):
+
+| `--decision-pass-store` | Keeps the hidden state                                                                                                                      | Use it for                                     |
+|-------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------|
+| `file` (default)        | in a file next to the request's answers, per caller and scope; removed when the question is answered, and by the prompt-cache cleanup timer | several callers, plain `run_decision` loops    |
+| `memory`                | in one slot in the heap: a request of another caller, or another request, replaces it                                                       | one caller; saves writing and reading the file |
+
+```bash
+icp canister call llama_cpp load_model '(record { args = vec { "--model"; "models/model.gguf"; "--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"; "--decision-pass-store"; "memory" } })' -e local
+```
 
 A request with several questions is still fine: `run_decision_full` answers all of them
 in one call, one step per message (see below).
@@ -228,9 +263,8 @@ call.
   of the Kev walkthrough, 392.9 B cycles for one call against 383.6 B for 12 calls.
 - **`input_tokens` and `instructions`** cover the whole call. `instructions` counts
   over all the messages of a call, for `run_decision` too.
-- **Check for `Err` first:** a question that does not fit in a step after a yield
-  returns an `Err` that names it (see the Laya limit below). Send that question in a
-  request of its own: its first message fits it.
+- **Check for `Err` first:** a validation error, or a question over the budget in one
+  encoder layer, returns an `Err` that names it.
 - **`pending`:** an `Ok` with a non-empty `pending` means the call stopped early,
   because its next self-call could not be made, for example when the canister is
   stopping. Re-send the request with `run_decision` (or
@@ -238,21 +272,20 @@ call.
 - **The model stays loaded:** while a `run_decision_full` runs, `load_model` gets
   status 409.
 
-**The Laya limit:** a message after a yield has a limit of 38B instructions, not
-40B, and every step after the first keeps under 34B. A typical Laya question does
-not fit there: the questions measured in
-[README-decision-model-Laya.md](README-decision-model-Laya.md) take 29 to 32 tokens
-and 34.5B to 38.4B. `run_decision_full` then stops with an
-error that names the question. So with Laya, send one question per request: the first
-message of a call fits any one question. Julia-1 and Kev-0.8B fit.
+**Steps after the first:** a message after a yield has a limit of 38B instructions, not
+40B, and every step after the first keeps under 34B. A Julia-1 or Laya question that
+does not fit there runs in windows of encoder layers over several steps.
 
 Measured on a local replica, with the 4-question request of `test/test_decision.py`:
 
-| Model    | `run_decision` loop         | `run_decision_full`              |
-|----------|-----------------------------|----------------------------------|
-| Julia-1  | 7.7s, 3 calls, 68.2B cycles | 7.6s, 3 steps, 68.1B cycles      |
-| Kev-0.8B | 26.1s, 8 calls, 231B cycles | 25.4s, 8-9 steps, 231B cycles    |
-| Laya     | 12.2s, 3 calls              | error after step 1: use the loop |
+| Model    | `run_decision` loop         | `run_decision_full`                 |
+|----------|-----------------------------|-------------------------------------|
+| Julia-1  | 7.7s, 3 calls, 68.2B cycles | 7.6s, 3 steps, 68.1B cycles         |
+| Kev-0.8B | 26.1s, 8 calls, 231B cycles | 25.4s, 8-9 steps, 231B cycles       |
+| Laya     | 12.2s, 3 calls              | 10.1s, 98.7B instructions           |
+
+The Laya `run_decision_full` row is measured with the decision head for one question type;
+the other rows were measured before, when the head ran for all three (~14% more for Julia-1).
 
 **No queries:** a decision question cannot be a query. A query has 5B instructions,
 and every model needs more for one question.

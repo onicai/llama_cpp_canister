@@ -8,7 +8,9 @@
 // models too large for a canister).
 //
 // laya (Julia-1, Laya) is a bidirectional encoder: one forward pass over the
-// whole prompt per question, which must fit in one update call. kev (Kev-0.8B)
+// whole prompt per question. A pass that does not fit one update call runs in
+// windows of encoder layers over several calls, keeping the hidden state
+// between them (see answer_laya and decision_pass_store). kev (Kev-0.8B)
 // is causal and its prompt starts with the state, so the state is a prefix: it
 // is ingested over as many calls as needed into a per-principal session file
 // (the same mechanism as run_update's prompt cache), and every question then
@@ -49,11 +51,13 @@
 #include "common/jinja/parser.h"
 #include "common/jinja/runtime.h"
 #include "common/json.h"
+#include "llama-ext.h"
 #include "llama.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -149,6 +153,16 @@ struct decision_answer {
   std::vector<std::pair<std::string, double>> probabilities;
 };
 
+// The hidden state of a laya pass between two steps, after `layer` of its
+// encoder layers
+struct laya_checkpoint {
+  std::string path; // the memory store keeps the path of the file store
+  std::string question_id;
+  int32_t layer = 0;
+  int32_t n_tokens = 0;
+  std::vector<float> hidden; // n_tokens x n_embd
+};
+
 // The decision setup of the loaded model. Lives in the Orthogonally Persisted
 // heap together with the model; rebuilt by decision_init on every load_model.
 struct decision_context {
@@ -174,9 +188,14 @@ struct decision_context {
   llama_token token_state_end = LLAMA_TOKEN_NULL;
   int32_t n_pointer = 0;
 
-  // laya: the highest instructions per token measured on this model, by any
-  // call since it was loaded (0 before the first pass)
-  double laya_rate = 0.0;
+  // laya: the encoder layers, run in windows by a pass that does not fit one
+  // step, the head's blocks, and the width of the hidden state between them
+  int32_t n_layer_enc = 0;
+  int32_t n_layer_head = 0;
+  int32_t n_embd = 0;
+  laya_cost cost;
+  decision_pass_store pass_store = decision_pass_store::file;
+  laya_checkpoint pass_slot; // the memory store
 };
 
 decision_context g_decision;
@@ -200,8 +219,10 @@ llama_token single_token(const llama_vocab *vocab, const std::string &text) {
 // model-specific setup (upstream: server_decision_context::init)
 //
 
-void init(decision_context &d, const llama_model *model) {
+void init(decision_context &d, const llama_model *model,
+          decision_pass_store pass_store) {
   d = decision_context(); // the model can be reloaded
+  d.pass_store = pass_store;
 
   const common_decision_type model_type = common_get_decision_type(model);
   if (model_type == COMMON_DECISION_TYPE_NONE) {
@@ -285,6 +306,14 @@ void init(decision_context &d, const llama_model *model) {
       d.error = "decision model has no valid max_head_tokens";
       return;
     }
+    d.n_layer_head = std::strtol(
+        decision_meta_str(model, prefix + "block_count").c_str(), nullptr, 10);
+    d.n_layer_enc = llama_model_n_layer(model) - d.n_layer_head;
+    d.n_embd = llama_model_n_embd(model);
+    if (d.n_layer_head <= 0 || d.n_layer_enc <= 0) {
+      d.error = "decision model has no valid decision.block_count";
+      return;
+    }
   }
   d.n_options_max = 255;
 
@@ -293,7 +322,12 @@ void init(decision_context &d, const llama_model *model) {
             << type_name << ", systemone template, " << d.temperatures.size()
             << " softmax temperatures"
             << (d.max_head_tokens
-                    ? ", max_head_tokens " + std::to_string(d.max_head_tokens)
+                    ? ", max_head_tokens " + std::to_string(d.max_head_tokens) +
+                          ", " + std::to_string(d.n_layer_enc) +
+                          " encoder layers, pass store " +
+                          (d.pass_store == decision_pass_store::memory
+                               ? "memory"
+                               : "file")
                     : ", pointer head " + std::to_string(d.n_pointer))
             << std::endl;
 }
@@ -681,6 +715,10 @@ std::string decode_prefix(llama_context *ctx,
                        std::to_string(rc);
 }
 
+std::string read_scores(llama_context *ctx, const decision_context &d,
+                        const std::vector<int32_t> &markers, int32_t column,
+                        int32_t pointer, std::vector<float> &scores);
+
 // One forward pass over tokens, at positions pos0 + i. The score of each
 // option is read at its marker: the embeddings output in the column of the
 // question type (laya), or the scaled dot product of the q at the pointer with
@@ -705,6 +743,14 @@ std::string decode(llama_context *ctx, const decision_context &d,
   if (rc != 0) {
     return "llama_decode failed with code " + std::to_string(rc);
   }
+  return read_scores(ctx, d, markers, column, pointer, scores);
+}
+
+// The scores of the last forward pass, read at the option markers (see
+// decode). Returns an error message.
+std::string read_scores(llama_context *ctx, const decision_context &d,
+                        const std::vector<int32_t> &markers, int32_t column,
+                        int32_t pointer, std::vector<float> &scores) {
   const float *embd_q =
       pointer >= 0 ? llama_get_embeddings_ith(ctx, pointer) : nullptr;
   if (pointer >= 0 && embd_q == nullptr) {
@@ -1143,65 +1189,313 @@ std::string scores_note(const decision_context &d, const decision_question &q,
   return oss.str();
 }
 
-// The most a single laya pass may need in a first message: the IC's 40 B, less
-// a margin for the rest of the call. Known from the measured rate; the first
-// pass after a load_model has none, and runs unchecked.
-const uint64_t LAYA_PASS_INSTRUCTIONS_MAX = 39000000000ULL;
+// After a yield the message is a reply callback, with a limit of 38B: the
+// limit of every step of run_decision_full after its first.
+const uint64_t DECISION_CALLBACK_INSTRUCTIONS = 34000000000ULL;
 
-// laya: one forward pass over the whole prompt per question. Returns an error
-// message.
+// The store of a laya pass between steps (see decision_pass_store): a file,
+// or the one slot in the heap. A checkpoint is the hidden state of one
+// question: a request answers its questions in order, one at a time.
+const uint32_t LAYA_PASS_MAGIC = 0x7361706c; // "lpas"
+const uint32_t LAYA_PASS_VERSION = 1;
+
+bool pass_load(const decision_context &d, const std::string &path,
+               laya_checkpoint &cp) {
+  if (d.pass_store == decision_pass_store::memory) {
+    if (d.pass_slot.path != path) {
+      return false;
+    }
+    cp = d.pass_slot;
+    return true;
+  }
+  std::ifstream f(path, std::ios::binary);
+  uint32_t magic = 0, version = 0, id_size = 0;
+  int32_t n_embd = 0;
+  f.read((char *)&magic, sizeof(magic));
+  f.read((char *)&version, sizeof(version));
+  f.read((char *)&cp.layer, sizeof(cp.layer));
+  f.read((char *)&cp.n_tokens, sizeof(cp.n_tokens));
+  f.read((char *)&n_embd, sizeof(n_embd));
+  f.read((char *)&id_size, sizeof(id_size));
+  if (!f || magic != LAYA_PASS_MAGIC || version != LAYA_PASS_VERSION ||
+      n_embd != d.n_embd || cp.n_tokens <= 0 ||
+      cp.n_tokens > (int32_t)llama_n_ubatch(icpp_persisted_ctx()) ||
+      id_size > MAX_FILENAME_SIZE) {
+    return false;
+  }
+  cp.question_id.resize(id_size);
+  f.read(cp.question_id.data(), id_size);
+  cp.hidden.resize(size_t(cp.n_tokens) * n_embd);
+  f.read((char *)cp.hidden.data(), cp.hidden.size() * sizeof(float));
+  cp.path = path;
+  return bool(f);
+}
+
+bool pass_save(decision_context &d, const laya_checkpoint &cp) {
+  if (d.pass_store == decision_pass_store::memory) {
+    d.pass_slot = cp;
+    return true;
+  }
+  std::ofstream f(cp.path, std::ios::binary | std::ios::trunc);
+  const uint32_t id_size = cp.question_id.size();
+  f.write((const char *)&LAYA_PASS_MAGIC, sizeof(LAYA_PASS_MAGIC));
+  f.write((const char *)&LAYA_PASS_VERSION, sizeof(LAYA_PASS_VERSION));
+  f.write((const char *)&cp.layer, sizeof(cp.layer));
+  f.write((const char *)&cp.n_tokens, sizeof(cp.n_tokens));
+  f.write((const char *)&d.n_embd, sizeof(d.n_embd));
+  f.write((const char *)&id_size, sizeof(id_size));
+  f.write(cp.question_id.data(), id_size);
+  f.write((const char *)cp.hidden.data(), cp.hidden.size() * sizeof(float));
+  return bool(f);
+}
+
+void pass_drop(decision_context &d, const std::string &path) {
+  if (d.pass_slot.path == path) {
+    d.pass_slot = laya_checkpoint();
+  }
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+
+// One window of a laya pass: encoder layers [start, end) over the tokens of
+// t, from the tokens (start 0) or from `hidden`, the hidden state after layer
+// start - 1. With the head (end is then the last encoder layer, and start may
+// be too: the head alone), it runs the final norm and the decision head and
+// reads the scores; without, it replaces `hidden` with the hidden state after
+// it. Returns an error message.
+std::string run_window(llama_context *ctx, const decision_context &d,
+                       const task &t, int32_t start, int32_t end,
+                       bool with_head, std::vector<float> &hidden,
+                       std::vector<float> &scores) {
+  const int32_t n = t.tokens.size();
+  llama_batch batch = llama_batch_init(n, start == 0 ? 0 : d.n_embd, 1);
+  for (int32_t i = 0; i < n; i++) {
+    if (start == 0) {
+      batch.token[i] = t.tokens[i];
+    }
+    batch.pos[i] = i;
+    batch.n_seq_id[i] = 1;
+    batch.seq_id[i][0] = 0;
+    batch.logits[i] = true; // see decode
+  }
+  if (start > 0) {
+    std::memcpy(batch.embd, hidden.data(), hidden.size() * sizeof(float));
+  }
+  batch.n_tokens = n;
+  // set for every pass: the context keeps them, and only a laya model has
+  // them. Another window or type re-plans the compute buffer, the same one does
+  // not. The head runs only for the type of this question: the one column of
+  // the scores that read_scores reads.
+  llama_set_layer_window(ctx, start, with_head ? -1 : end);
+  if (with_head) {
+    llama_set_decision_type(ctx, t.q->type);
+  }
+  const int32_t rc = llama_decode(ctx, batch);
+  llama_batch_free(batch);
+  if (rc != 0) {
+    return "llama_decode failed with code " + std::to_string(rc);
+  }
+  if (with_head) {
+    return read_scores(ctx, d, t.markers, t.q->type, -1, scores);
+  }
+  const float *out = llama_get_layer_window_out(ctx);
+  if (out == nullptr) {
+    return "no hidden state after layer " + std::to_string(end - 1);
+  }
+  hidden.assign(out, out + size_t(n) * d.n_embd);
+  return "";
+}
+
+// The tokens of the head probe (see answer_laya)
+const int32_t LAYA_HEAD_PROBE_TOKENS = 32;
+
+// Measures the head of the loaded model alone, on a hidden state of zeros of
+// up to LAYA_HEAD_PROBE_TOKENS tokens; the scores are not used. Returns an
+// error message.
+std::string probe_head(llama_context *ctx, decision_context &d, int32_t n,
+                       decision_question_type type) {
+  const int32_t m = std::min(n, LAYA_HEAD_PROBE_TOKENS);
+  llama_batch batch = llama_batch_init(m, d.n_embd, 1);
+  for (int32_t i = 0; i < m; i++) {
+    batch.pos[i] = i;
+    batch.n_seq_id[i] = 1;
+    batch.seq_id[i][0] = 0;
+    batch.logits[i] = true;
+  }
+  std::memset(batch.embd, 0, size_t(m) * d.n_embd * sizeof(float));
+  batch.n_tokens = m;
+  llama_set_layer_window(ctx, d.n_layer_enc, -1);
+  llama_set_decision_type(ctx, type);
+  const uint64_t i0 = instruction_counter();
+  const int32_t rc = llama_decode(ctx, batch);
+  const uint64_t i1 = instruction_counter();
+  llama_batch_free(batch);
+  if (rc != 0) {
+    return "llama_decode of the head probe failed with code " +
+           std::to_string(rc);
+  }
+  d.cost.measured(m, 0, true, double(i1 - i0));
+  log_line("the decision head of " + std::to_string(m) + " tokens" +
+           instructions_note(i0, i1, 0));
+  return "";
+}
+
+// laya: one forward pass over the whole prompt per question, in request order.
+// Returns an error message.
 //
-// max_instructions > 0 leaves a question pending when its pass would not fit,
-// at `rate` instructions per token: the highest measured on this model
-// (updated here). 0 runs every pass that fits the budget. first_free runs the
-// first pass of the message anyway: a first message has room for any one pass
-// up to LAYA_PASS_INSTRUCTIONS_MAX, which a callback after a yield may not. A
-// first pass known to need more than that is an error: it would trap.
-std::string answer_laya(llama_context *ctx, const decision_context &d,
+// A pass that does not fit what is left of this call runs in windows of
+// encoder layers, and of the decision head, over calls, keeping the hidden
+// state between them in the pass store at pass_path: the next call continues
+// it. It gets the same scores as one pass: the windows run the same operations
+// on the same values. A pass that a call can run whole waits for the next call
+// instead, unless this call has run nothing yet.
+//
+// What fits: the token budget counts a window of k encoder layers over n
+// tokens as n * k / n_layer_enc tokens (the head as none). max_instructions > 0
+// keeps the call under it, by the measured cost of windows (laya_cost). Before
+// the first measurement on this model, a pass starts with a window of one
+// encoder layer, and the head is measured on a probe of a few tokens. 0 runs
+// every window that fits the budget.
+std::string answer_laya(llama_context *ctx, decision_context &d,
+                        const std::string &pass_path,
                         const std::vector<task> &tasks, uint64_t budget,
-                        uint64_t max_instructions, bool first_free,
-                        double &rate,
+                        uint64_t max_instructions,
                         std::map<std::string, decision_answer> &answers,
                         std::vector<std::string> &pending,
-                        uint64_t &input_tokens) {
+                        uint64_t &input_tokens, uint64_t &layer_tokens,
+                        uint64_t &windows) {
   const bool guard_on = max_instructions > 0 && instruction_counter() > 0;
-  bool ran = false;
-  for (const auto &t : tasks) {
-    const uint64_t n = t.tokens.size();
-    const double needed = instruction_counter() + rate * n;
-    const bool free_pass = first_free && !ran;
-    if (guard_on && free_pass && pending.empty() &&
-        needed > LAYA_PASS_INSTRUCTIONS_MAX) {
-      return "questions." + t.q->id + ": " + std::to_string(n) +
-             " tokens need about " + billions(uint64_t(rate * n)) +
-             " instructions, more than one update call has; shorten its "
-             "instructions or options";
+  const int32_t n_layer = d.n_layer_enc;
+  auto fits = [&](double cost) {
+    return instruction_counter() + cost <= max_instructions;
+  };
+  // the encoder layers from `start` that fit this call (0: none)
+  auto layers_that_fit = [&](int32_t n, int32_t start, uint64_t used) {
+    int32_t layers = n_layer - start;
+    if (budget > 0) {
+      layers = std::min<int64_t>(layers, (budget * n_layer - used) / n);
     }
-    const bool fits = !guard_on || free_pass || needed <= max_instructions;
-    if (!pending.empty() || (budget > 0 && input_tokens + n > budget) ||
-        !fits) {
+    if (guard_on) {
+      if (!d.cost.enc.known()) {
+        return std::min(layers, 1);
+      }
+      while (layers > 0 && !fits(d.cost.estimate(n, layers, false))) {
+        layers--;
+      }
+    }
+    return layers;
+  };
+  auto fits_a_call = [&](int32_t n) {
+    return (budget == 0 || uint64_t(n) <= budget) &&
+           (!guard_on || (d.cost.known() && d.cost.estimate(n, n_layer, true) <=
+                                                max_instructions));
+  };
+
+  uint64_t used = 0; // n * layers of the windows of this call
+  for (const auto &t : tasks) {
+    if (!pending.empty()) {
       pending.push_back(t.q->id);
       continue;
     }
-    log_line(t.q->id + ": prompt from the model's systemone template, " +
-             std::to_string(n) + " tokens, " +
-             std::to_string(t.markers.size()) + " option markers");
-    std::vector<float> scores;
-    const uint64_t i0 = instruction_counter();
-    const std::string error =
-        decode(ctx, d, t.tokens, 0, t.markers, t.q->type, -1, scores);
-    const uint64_t i1 = instruction_counter();
-    if (!error.empty()) {
-      return "questions." + t.q->id + ": " + error;
+    const int32_t n = t.tokens.size();
+    if (guard_on && !d.cost.head.known()) {
+      const std::string error = probe_head(ctx, d, n, t.q->type);
+      if (!error.empty()) {
+        return "questions." + t.q->id + ": " + error;
+      }
     }
-    if (i1 > i0 && n > 0) rate = std::max(rate, double(i1 - i0) / n);
-    log_line(t.q->id + ": one forward pass" + instructions_note(i0, i1, 0) +
-             scores_note(d, *t.q, scores));
+    // the head runs over every token in one window: when that cannot fit a
+    // step, no window schedule answers the question
+    const double head = d.cost.estimate(n, 0, true);
+    if (guard_on && head > DECISION_CALLBACK_INSTRUCTIONS) {
+      pass_drop(d, pass_path);
+      return "questions." + t.q->id + ": " + std::to_string(n) +
+             " tokens: its decision head needs about " +
+             billions(uint64_t(head)) +
+             " instructions, more than a message has; shorten the state";
+    }
+    laya_checkpoint cp;
+    int32_t start = 0; // n_layer: the head is left
+    if (pass_load(d, pass_path, cp) && cp.question_id == t.q->id &&
+        cp.n_tokens == n && cp.layer > 0 && cp.layer <= n_layer) {
+      start = cp.layer;
+      log_line(t.q->id + ": continues its pass after " + std::to_string(start) +
+               " of " + std::to_string(n_layer) + " encoder layers");
+    } else {
+      cp = laya_checkpoint();
+      cp.path = pass_path;
+      cp.question_id = t.q->id;
+      cp.n_tokens = n;
+    }
+    std::vector<float> scores;
+    bool ran = false;
+    bool answered = false;
+    while (!answered) {
+      int32_t layers = 0;
+      bool with_head = true;
+      if (start < n_layer) {
+        layers = layers_that_fit(n, start, used);
+        // a pass that a call can run whole waits for the next call, unless
+        // this call has not run anything yet
+        if (layers == 0 ||
+            (start == 0 && layers < n_layer && used > 0 && fits_a_call(n))) {
+          break;
+        }
+        with_head = start + layers == n_layer &&
+                    (!guard_on || (d.cost.known() &&
+                                   fits(d.cost.estimate(n, layers, true))));
+      } else if (guard_on && !fits(head)) {
+        break;
+      }
+      const int32_t end = start + layers;
+      if (layers == n_layer) {
+        log_line(t.q->id + ": prompt from the model's systemone template, " +
+                 std::to_string(n) + " tokens, " +
+                 std::to_string(t.markers.size()) + " option markers");
+      }
+      const uint64_t i0 = instruction_counter();
+      const std::string error =
+          run_window(ctx, d, t, start, end, with_head, cp.hidden, scores);
+      const uint64_t i1 = instruction_counter();
+      if (!error.empty()) {
+        return "questions." + t.q->id + ": " + error;
+      }
+      if (guard_on) {
+        d.cost.measured(n, layers, with_head, double(i1 - i0));
+      }
+      std::string what = "the decision head";
+      if (layers == n_layer && with_head) {
+        what = "one forward pass";
+      } else if (layers > 0) {
+        what = "encoder layers " + std::to_string(start) + ".." +
+               std::to_string(end) + " of " + std::to_string(n_layer) +
+               (with_head ? " and the head" : "");
+      }
+      log_line(t.q->id + ": " + what + instructions_note(i0, i1, 0) +
+               (with_head ? scores_note(d, *t.q, scores) : ""));
+      used += uint64_t(n) * layers;
+      start = end;
+      ran = true;
+      answered = with_head;
+      windows++;
+    }
+    if (!answered) {
+      if (ran) {
+        cp.layer = start;
+        if (!pass_save(d, cp)) {
+          return "questions." + t.q->id + ": failed to save its pass to " +
+                 pass_path;
+        }
+      }
+      pending.push_back(t.q->id);
+      continue;
+    }
+    pass_drop(d, pass_path);
     answers[t.q->id] = format_answer(d, *t.q, scores);
-    input_tokens += n;
-    ran = true;
     log_line(describe(answers[t.q->id], n));
   }
+  layer_tokens = used;
+  input_tokens = (used + n_layer - 1) / n_layer;
   return "";
 }
 
@@ -1597,7 +1891,31 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
 
 } // namespace
 
-void decision_init(const llama_model *model) { init(g_decision, model); }
+bool take_decision_args(int &argc, char **argv, decision_pass_store &store,
+                        std::string &error) {
+  int kept = 0;
+  for (int i = 0; i < argc; ++i) {
+    if (std::string(argv[i]) != "--decision-pass-store") {
+      argv[kept++] = argv[i];
+      continue;
+    }
+    const std::string value = i + 1 < argc ? argv[++i] : "";
+    if (value == "file") {
+      store = decision_pass_store::file;
+    } else if (value == "memory") {
+      store = decision_pass_store::memory;
+    } else {
+      error = "--decision-pass-store: must be file or memory";
+      return false;
+    }
+  }
+  argc = kept;
+  return true;
+}
+
+void decision_init(const llama_model *model, decision_pass_store store) {
+  init(g_decision, model, store);
+}
 
 void decision_reset() { g_decision = decision_context(); }
 
@@ -1645,18 +1963,18 @@ struct decision_step {
   std::vector<decision_question> questions;
   std::map<std::string, decision_answer> answers;
   uint64_t input_tokens = 0;
+  // laya: the work of this step, n x encoder layers per window: a pass over
+  // several steps counts its tokens once
+  uint64_t layer_tokens = 0;
+  uint64_t windows = 0; // laya: the windows run, a head alone included
   std::vector<std::string> pending;
   kev_progress progress;
 };
 
-// The instruction limits of one step's message. kev_max: the kev guard's.
-// laya_max: the laya guard's; laya_first_free runs the first pass of a first
-// message anyway (it has room for any one pass, which a callback after a
-// yield may not).
+// The instruction limits of one step's message: the kev and laya guards'.
 struct step_limits {
   uint64_t kev_max = KEV_INSTRUCTIONS_MAX;
   uint64_t laya_max = KEV_INSTRUCTIONS_MAX;
-  bool laya_first_free = true;
 };
 
 // Answers what fits one message of the pending questions of a request. The
@@ -1677,7 +1995,7 @@ decision_step run_decision_step(const decision_request &req,
     r.error = "no model loaded";
     return r;
   }
-  const decision_context &d = g_decision;
+  decision_context &d = g_decision;
   if (d.type == COMMON_DECISION_TYPE_NONE) {
     r.error = "the loaded model is not a decision model";
     return r;
@@ -1693,11 +2011,13 @@ decision_step run_decision_step(const decision_request &req,
   if (!r.error.empty()) return r;
 
   // --- answers of earlier calls of this request
-  std::string path, path_error;
+  std::string path, pass_path, path_error;
   const std::string model_id = model_identity(llama_get_model(ctx));
-  if (!get_canister_path_session(
-          scoped(scope, "decision-" + request_hash(model_id, req) + ".json"),
-          principal_id, path, path_error)) {
+  const std::string name = "decision-" + request_hash(model_id, req);
+  if (!get_canister_path_session(scoped(scope, name + ".json"), principal_id,
+                                 path, path_error) ||
+      !get_canister_path_session(scoped(scope, name + ".pass"), principal_id,
+                                 pass_path, path_error)) {
     r.error = path_error;
     return r;
   }
@@ -1779,11 +2099,12 @@ decision_step run_decision_step(const decision_request &req,
                 std::to_string(n_tokens_max) + ")";
       return r;
     }
-    if (budget > 0 && n > budget) {
+    // a laya pass can run one encoder layer per call
+    if (budget > 0 && n > (kev ? budget : budget * d.n_layer_enc)) {
       r.error = "questions." + q.id + ": the prompt has " + std::to_string(n) +
-                " tokens, more than one update call can evaluate "
-                "(max_tokens_update = " +
-                std::to_string(budget) + ")";
+                " tokens, more than one update call can evaluate" +
+                (kev ? "" : " in one encoder layer") +
+                " (max_tokens_update = " + std::to_string(budget) + ")";
       return r;
     }
     tasks.push_back(std::move(t));
@@ -1795,9 +2116,9 @@ decision_step run_decision_step(const decision_request &req,
   std::vector<std::string> &pending = r.pending;
   kev_progress &progress = r.progress;
   const std::string answer_error =
-      !kev            ? answer_laya(ctx, d, tasks, budget, limits.laya_max,
-                                    limits.laya_first_free, g_decision.laya_rate, answers,
-                                    pending, input_tokens)
+      !kev ? answer_laya(ctx, d, pass_path, tasks, budget, limits.laya_max,
+                         answers, pending, input_tokens, r.layer_tokens,
+                         r.windows)
       : tasks.empty() ? ""
                       : answer_kev(ctx, d, principal_id, scope, model_id,
                                    state_tokens, tasks, budget, limits.kev_max,
@@ -1857,10 +2178,6 @@ void run_decision() {
             run_decision_step(req, ic_api.get_caller().get_text(), limits));
 }
 
-// After a yield the message is a reply callback, with a limit of 38B: the
-// limit of every step of run_decision_full after its first.
-const uint64_t DECISION_CALLBACK_INSTRUCTIONS = 34000000000ULL;
-
 // The step loop of run_decision_full. A coroutine: each co_await is a new
 // message.
 static IC_Async run_decision_full_async() {
@@ -1879,6 +2196,7 @@ static IC_Async run_decision_full_async() {
 
   step_limits limits;
   uint64_t input_tokens = 0;
+  uint64_t layer_tokens = 0;
   uint32_t steps = 0;
   decision_step r;
   while (true) {
@@ -1886,12 +2204,13 @@ static IC_Async run_decision_full_async() {
     r = run_decision_step(req, principal_id, limits);
     ++steps;
     input_tokens += r.input_tokens;
+    layer_tokens += r.layer_tokens;
     log_line("full: step " + std::to_string(steps) + ", " +
              std::to_string(r.input_tokens) + " tokens, " +
              std::to_string(r.pending.size()) + " pending, " +
              billions(instruction_counter() - i0) + " instructions");
     if (!r.error.empty() || r.pending.empty()) break;
-    if (r.input_tokens == 0) {
+    if (r.input_tokens == 0 && r.windows == 0) {
       // Nothing fits the message of a step after a yield: a single forward
       // pass of this model and question is too large for it.
       r.error = "run_decision_full: question " + r.pending.front() +
@@ -1909,8 +2228,12 @@ static IC_Async run_decision_full_async() {
     }
     limits.kev_max = DECISION_CALLBACK_INSTRUCTIONS;
     limits.laya_max = DECISION_CALLBACK_INSTRUCTIONS;
-    limits.laya_first_free = false;
     busy.touch();
+  }
+  // laya: a pass over several steps counts its tokens once
+  if (layer_tokens > 0) {
+    const uint64_t n_layer = g_decision.n_layer_enc;
+    input_tokens = (layer_tokens + n_layer - 1) / n_layer;
   }
   r.input_tokens = input_tokens;
   send_step(ic_api, r);

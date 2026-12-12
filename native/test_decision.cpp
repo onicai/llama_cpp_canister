@@ -13,6 +13,7 @@
 #include "test_decision.h"
 #include "test_run_update_full.h"
 
+#include "../src/auth.h"
 #include "../src/cache_cleanup.h"
 #include "../src/decision.h"
 #include "../src/max_tokens.h"
@@ -21,6 +22,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -188,6 +190,66 @@ stored_states(const std::string &principal, const std::string &scope = "") {
   return out;
 }
 
+// The laya pass files (a pass over several calls) of a principal, in its
+// sessions directory or in a scope below it
+std::vector<std::filesystem::path> pass_files(const std::string &principal,
+                                              const std::string &scope = "") {
+  std::vector<std::filesystem::path> files;
+  std::error_code ec;
+  const std::string dir = ".canister_cache/" + principal + "/sessions" +
+                          (scope.empty() ? "" : "/" + scope);
+  for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    if (it->path().extension() == ".pass") {
+      files.push_back(it->path());
+    }
+  }
+  return files;
+}
+
+size_t count_pass_files(const std::string &principal,
+                        const std::string &scope = "") {
+  return pass_files(principal, scope).size();
+}
+
+// A pass file in the layout of decision.cpp (pass_save): magic, version,
+// layer, n_tokens, n_embd, id size, id, then `n_floats` zero floats
+std::string pass_bytes(uint32_t magic, uint32_t version, int32_t layer,
+                       int32_t n_tokens, int32_t n_embd, uint32_t id_size,
+                       const std::string &id, size_t n_floats) {
+  std::string b;
+  auto put = [&b](const void *p, size_t n) {
+    b.append(static_cast<const char *>(p), n);
+  };
+  put(&magic, 4);
+  put(&version, 4);
+  put(&layer, 4);
+  put(&n_tokens, 4);
+  put(&n_embd, 4);
+  put(&id_size, 4);
+  b += id;
+  b.append(n_floats * sizeof(float), '\0');
+  return b;
+}
+
+// Answers `request` with run_decision calls until nothing is pending; returns
+// the last reply and the number of calls in `calls`. Every call must stay
+// within `budget` input tokens (0: not checked).
+DecisionReply call_until_done(MockIC &mockIC, const std::string &name,
+                              const std::string &request,
+                              const std::string &caller, int max_calls,
+                              int &calls, uint64_t budget = 0) {
+  DecisionReply r;
+  calls = 0;
+  do {
+    r = call(mockIC, name + " " + std::to_string(++calls), request, caller);
+    check(budget == 0 || r.input_tokens <= budget,
+          name + ": a call evaluated " + std::to_string(r.input_tokens) +
+              " tokens, over the budget of " + std::to_string(budget));
+  } while (r.label == "Ok" && !r.pending.empty() && calls < max_calls);
+  return r;
+}
+
 void remove_stored_states(const std::string &principal,
                           const std::string &scope = "") {
   for (const auto &path : stored_states(principal, scope)) {
@@ -272,9 +334,82 @@ std::vector<DecisionReply> call_all(MockIC &mockIC, const std::string &name,
   return replies;
 }
 
+// The cost model of laya windows (decision.h): the canister runs it only
+// where it counts instructions, so it is checked here on its own
+void test_laya_cost() {
+  auto near = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+
+  // --- cost_line: fixed + rate * x through the lowest and highest x
+  cost_line c;
+  check(!c.known() && c.estimate(100) == 0, "cost_line: unknown at first");
+  // one measurement: a rate through the origin, with the 10% margin
+  c.measured(10, 150);
+  check(near(c.estimate(10), 1.1 * 150) && near(c.estimate(20), 1.1 * 300),
+        "cost_line: one measurement");
+  // two: the line through them, fixed 50 + 10 per unit
+  c.measured(30, 350);
+  check(near(c.raw(20), 250) && near(c.estimate(30), 1.1 * 350),
+        "cost_line: two measurements");
+  // a lower x replaces the low end, a higher one the high end; one in between
+  // changes nothing
+  c.measured(20, 1000);
+  check(near(c.raw(20), 250), "cost_line: a middle measurement");
+  c.measured(5, 90);
+  check(near(c.raw(30), 38 + 10.4 * 30), "cost_line: a lower end");
+  c.measured(40, 500);
+  check(near(c.raw(40), 500), "cost_line: a higher end");
+  // the same x again: the latest measurement counts
+  cost_line same;
+  same.measured(10, 100);
+  same.measured(10, 120);
+  check(near(same.raw(10), 120), "cost_line: the same x again");
+  // never below zero: a falling line has no rate, a steep one no fixed part
+  cost_line falling;
+  falling.measured(10, 200);
+  falling.measured(30, 100);
+  check(near(falling.raw(30), 200) && near(falling.raw(1000), 200),
+        "cost_line: a falling line keeps the larger fixed cost");
+  cost_line steep;
+  steep.measured(10, 10);
+  steep.measured(30, 330);
+  check(near(steep.raw(30), 16 * 30), "cost_line: no negative fixed part");
+
+  // --- laya_cost: encoder layers (x = n * layers) and the head (x = n)
+  laya_cost l;
+  check(!l.known() && l.estimate(100, 3, false) == 0 &&
+            l.estimate(100, 0, true) == 0,
+        "laya_cost: unknown at first");
+  l.measured(32, 0, true, 3200); // the head probe: 100 per token
+  check(l.head.known() && !l.enc.known() && near(l.head.raw(64), 6400) &&
+            l.estimate(64, 1, true) == 0,
+        "laya_cost: the head alone");
+  l.measured(100, 1, false, 1000); // one encoder layer: 10 per token-layer
+  check(l.known() && near(l.enc.raw(100 * 5), 5000) &&
+            near(l.estimate(100, 5, true), 1.1 * 5000 + 1.1 * 10000),
+        "laya_cost: encoder layers and the head");
+  // a window of layers and the head: the head gets what the layers do not
+  laya_cost split_head;
+  split_head.measured(100, 2, false, 2000);
+  split_head.measured(100, 2, true, 2000 + 12000);
+  check(near(split_head.head.raw(100), 12000),
+        "laya_cost: the head split from a window with layers");
+  // and the layers what the head does not
+  laya_cost split_enc;
+  split_enc.measured(50, 0, true, 5000);
+  split_enc.measured(100, 3, true, 10000 + 3000);
+  check(near(split_enc.enc.raw(300), 3000),
+        "laya_cost: the layers split from a window with the head");
+  // nothing known: a window of both teaches nothing
+  laya_cost neither;
+  neither.measured(100, 3, true, 13000);
+  check(!neither.enc.known() && !neither.head.known(),
+        "laya_cost: a window of both, with nothing known");
+}
+
 } // namespace
 
 void test_decision(MockIC &mockIC) {
+  test_laya_cost();
   std::string controller{MOCKIC_CONTROLLER};
   std::string anonymous{"2vxsx-fae"};
   bool silent_on_trap = true;
@@ -313,6 +448,18 @@ void test_decision(MockIC &mockIC) {
       "4449444c026c01dd9ad28304016d710100060e2d2d70726f6d70742d63616368650e6465636973696f6e2e6361636865022d70026869022d6e0131";
   const std::string MAX_TOKENS_20 =
       "4449444c016c02deb5daad0478f3a29d8e0778010014000000000000001400000000000000";
+  const std::string MAX_TOKENS_4 =
+      "4449444c016c02deb5daad0478f3a29d8e0778010004000000000000000400000000000000";
+  const std::string LOAD_JULIA_1_MEMORY =
+      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265066d656d6f7279";
+  const std::string INTENT_ONLY_SCOPED =
+      "4449444c086c0494e3e5c6070191ecada008028dcddc9e0b03dee6f8ff0d066e716b02c8dc858a0371cdf1cbbe03716d046c03dbb70171d4c2a7b80405a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d076c039f93c60271fc91f4f8057194a5a3a60b710100010777696e646f77730098017b226d657373616765223a202248692c204920776173206368617267656420747769636520666f72206d79206f7264657220233434373120616e6420492077616e74206120726566756e642e222c2022706c616e223a202270726f222c20226f72646572223a207b226964223a20343437312c20226974656d73223a205b2270686f6e652063617365222c202263686172676572225d7d7d0106696e74656e74021c5768617420646f65732074686520637573746f6d65722077616e743f0406726566756e641077616e7473206d6f6e6579206261636b06696e74656e740663616e63656c1877616e747320746f2063616e63656c20616e206f7264657206696e74656e7405747261636b1f77616e747320746f206b6e6f7720776865726520616e206f7264657220697306696e74656e74056f746865720d616e797468696e6720656c736506696e74656e74";
+  const std::string LOAD_JULIA_1_FILE =
+      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f72650466696c65";
+  const std::string LOAD_JULIA_1_NO_STORE_VALUE =
+      "4449444c026c01dd9ad28304016d7101000a072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265";
+  const std::string LOAD_TINYLAYA_BAD_STORE =
+      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c486d6f64656c732f67676d6c2d6f72672f74696e796c6179612d666f722d74657374696e672d676775662f74696e796c6179612d666f722d74657374696e672d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f726505626f677573";
 
   // --- a chat model is not a decision model
   mockIC.run_test("test_decision: load stories260K", load_model, LOAD_STORIES,
@@ -421,8 +568,9 @@ void test_decision(MockIC &mockIC) {
     const DecisionReply e =
         call(mockIC, "over budget", INTENT_ONLY, controller);
     check(e.label == "Err" &&
-              e.err_text.find("more than one update call can evaluate "
-                              "(max_tokens_update = 20)") != std::string::npos,
+              e.err_text.find("more than one update call can evaluate in one "
+                              "encoder layer (max_tokens_update = 20)") !=
+                  std::string::npos,
           "over budget: expected the budget error, got " + e.err_text);
   }
 
@@ -448,6 +596,317 @@ void test_decision(MockIC &mockIC) {
     check(p_refund > 0.5, "other model: intent was not answered by Julia-1 "
                           "(stale answers of another model?), p(refund) = " +
                               std::to_string(p_refund));
+  }
+
+  // --- a pass over several calls, in windows of encoder layers, gets the
+  //     same probabilities as one pass. Julia-1 has 22 encoder layers of
+  //     n_embd 384, and its intent prompt 87 tokens: a budget of 4 runs one
+  //     layer per call (every split point), a budget of 20 five (5 calls).
+  const int32_t JULIA_1_ENC_LAYERS = 22;
+  const int32_t JULIA_1_N_EMBD = 384;
+  const int32_t INTENT_TOKENS = 87;
+  const uint32_t PASS_MAGIC = 0x7361706c;
+  const uint32_t PASS_VERSION = 1;
+  const std::string other{"rrkah-fqaaa-aaaaa-aaaaq-cai"}; // a second caller
+  mockIC.run_test("test_decision: no budget (windows)", set_max_tokens,
+                  MAX_TOKENS_0, "", silent_on_trap, controller);
+  const DecisionReply one_pass =
+      call(mockIC, "windows: one pass", INTENT_ONLY, controller);
+  check(one_pass.label == "Ok" && one_pass.pending.empty() &&
+            one_pass.input_tokens == uint64_t(INTENT_TOKENS),
+        "windows: one pass not complete: " + one_pass.err_text);
+  const DecisionReply one_pass_pr =
+      call(mockIC, "windows: one pass (5 questions)", PR_REQUEST, controller);
+  check(one_pass_pr.label == "Ok" && one_pass_pr.pending.empty(),
+        "windows: one pass of the 5 questions not complete: " +
+            one_pass_pr.err_text);
+  // the windowed request equals one pass, and leaves no pass file
+  auto check_same = [&](const DecisionReply &w, const DecisionReply &ref,
+                        const std::string &name, const std::string &principal) {
+    check(w.label == "Ok" && w.pending.empty() &&
+              w.p_probability == ref.p_probability &&
+              w.a_choice == ref.a_choice,
+          name + ": the answers differ from one pass " + w.err_text);
+    check(count_pass_files(principal) == 0,
+          name + ": a pass file was left behind");
+  };
+
+  // file store (the default), one layer per call
+  mockIC.run_test("test_decision: budget 4 (windows)", set_max_tokens,
+                  MAX_TOKENS_4, "", silent_on_trap, controller);
+  {
+    const DecisionReply first =
+        call(mockIC, "windows file 1", INTENT_ONLY, controller);
+    check(first.label == "Ok" && first.pending.size() == 1 &&
+              first.input_tokens > 0 && first.input_tokens <= 4,
+          "windows file 1: expected a partial pass within the budget");
+    check(count_pass_files(controller) == 1,
+          "windows file 1: expected one pass file");
+    int calls = 0;
+    const DecisionReply w = call_until_done(mockIC, "windows file", INTENT_ONLY,
+                                            controller, 30, calls, 4);
+    check(calls == JULIA_1_ENC_LAYERS - 1,
+          "windows file: expected 22 calls, got " + std::to_string(calls + 1));
+    check_same(w, one_pass, "windows file", controller);
+  }
+
+  mockIC.run_test("test_decision: budget 20 (windows)", set_max_tokens,
+                  MAX_TOKENS_20, "", silent_on_trap, controller);
+  {
+    // several questions: each one's pass runs in windows, in request order
+    int calls = 0;
+    const DecisionReply w = call_until_done(
+        mockIC, "windows 5 questions", PR_REQUEST, controller, 80, calls, 20);
+    check(calls > 5, "windows 5 questions: expected windows over many calls");
+    check_same(w, one_pass_pr, "windows 5 questions", controller);
+  }
+  {
+    // a scope keeps its pass file in its own directory
+    const DecisionReply first =
+        call(mockIC, "windows scope 1", INTENT_ONLY_SCOPED, controller);
+    check(first.label == "Ok" && first.pending.size() == 1,
+          "windows scope 1: expected a partial pass");
+    check(count_pass_files(controller, "windows") == 1 &&
+              count_pass_files(controller) == 0,
+          "windows scope 1: expected the pass file in the scope directory");
+    int calls = 0;
+    const DecisionReply w = call_until_done(
+        mockIC, "windows scope", INTENT_ONLY_SCOPED, controller, 10, calls, 20);
+    check_same(w, one_pass, "windows scope", controller);
+    check(count_pass_files(controller, "windows") == 0,
+          "windows scope: the pass file was not removed");
+  }
+  {
+    // file store, two callers: each continues its own pass
+    restore_access_level(1);
+    const DecisionReply a1 =
+        call(mockIC, "two callers a 1", INTENT_ONLY, controller);
+    const DecisionReply b1 =
+        call(mockIC, "two callers b 1", INTENT_ONLY, other);
+    check(a1.pending.size() == 1 && b1.pending.size() == 1 &&
+              count_pass_files(controller) == 1 && count_pass_files(other) == 1,
+          "two callers: expected a pass file each");
+    int calls = 0;
+    const DecisionReply a = call_until_done(mockIC, "two callers a",
+                                            INTENT_ONLY, controller, 10, calls);
+    check(calls == 4, "two callers a: did not continue its own pass, " +
+                          std::to_string(calls) + " more calls");
+    check_same(a, one_pass, "two callers a", controller);
+    check(count_pass_files(other) == 1,
+          "two callers: the other caller's pass file is gone");
+    const DecisionReply b =
+        call_until_done(mockIC, "two callers b", INTENT_ONLY, other, 10, calls);
+    check(calls == 4, "two callers b: did not continue its own pass, " +
+                          std::to_string(calls) + " more calls");
+    check_same(b, one_pass, "two callers b", other);
+    restore_access_level(0);
+  }
+  {
+    // a reload of the same model continues the pass (the same model, the same
+    // request: the same pass file); --decision-pass-store file is accepted
+    const DecisionReply first =
+        call(mockIC, "reload file 1", INTENT_ONLY, controller);
+    check(first.pending.size() == 1, "reload file 1: expected a partial pass");
+    mockIC.run_test("test_decision: reload Julia-1 (file store)", load_model,
+                    LOAD_JULIA_1_FILE, "", silent_on_trap, controller);
+    int calls = 0;
+    const DecisionReply w = call_until_done(mockIC, "reload file", INTENT_ONLY,
+                                            controller, 10, calls, 20);
+    check(calls == 4, "reload file: expected the pass to continue, " +
+                          std::to_string(calls) + " more calls");
+    check_same(w, one_pass, "reload file", controller);
+  }
+  {
+    // a pass file that is not a valid pass of this question is not used: the
+    // pass starts over (5 calls instead of the 4 that continue it)
+    const size_t full = size_t(INTENT_TOKENS) * JULIA_1_N_EMBD;
+    const std::vector<std::pair<std::string, std::string>> bad_files = {
+        {"not a pass file", "not a pass file"},
+        {"empty", ""},
+        {"another magic", pass_bytes(0x12345678, PASS_VERSION, 5, INTENT_TOKENS,
+                                     JULIA_1_N_EMBD, 6, "intent", full)},
+        {"another version", pass_bytes(PASS_MAGIC, 2, 5, INTENT_TOKENS,
+                                       JULIA_1_N_EMBD, 6, "intent", full)},
+        {"truncated hidden state",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, JULIA_1_N_EMBD,
+                    6, "intent", 10)},
+        {"another question",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, JULIA_1_N_EMBD,
+                    6, "urgent", full)},
+        {"another token count",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS - 1,
+                    JULIA_1_N_EMBD, 6, "intent",
+                    size_t(INTENT_TOKENS - 1) * JULIA_1_N_EMBD)},
+        {"another n_embd",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, 128, 6,
+                    "intent", size_t(INTENT_TOKENS) * 128)},
+        {"layer 0", pass_bytes(PASS_MAGIC, PASS_VERSION, 0, INTENT_TOKENS,
+                               JULIA_1_N_EMBD, 6, "intent", full)},
+        // JULIA_1_ENC_LAYERS itself is a pass whose head is left
+        {"layer past the encoder",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, JULIA_1_ENC_LAYERS + 1,
+                    INTENT_TOKENS, JULIA_1_N_EMBD, 6, "intent", full)},
+        {"negative layer",
+         pass_bytes(PASS_MAGIC, PASS_VERSION, -3, INTENT_TOKENS, JULIA_1_N_EMBD,
+                    6, "intent", full)},
+        // sizes that would allocate without bound are refused before reading
+        {"huge token count", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, 1 << 30,
+                                        JULIA_1_N_EMBD, 6, "intent", 0)},
+        {"negative token count", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, -1,
+                                            JULIA_1_N_EMBD, 6, "intent", 0)},
+        {"huge id size", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS,
+                                    JULIA_1_N_EMBD, 0xffffffffu, "intent", 0)},
+    };
+    for (const auto &[what, bytes] : bad_files) {
+      const std::string name = "bad pass file (" + what + ")";
+      const DecisionReply first =
+          call(mockIC, name + " 1", INTENT_ONLY, controller);
+      const auto files = pass_files(controller);
+      check(first.pending.size() == 1 && files.size() == 1,
+            name + ": expected a partial pass");
+      if (files.size() != 1) continue;
+      std::ofstream(files[0], std::ios::binary | std::ios::trunc) << bytes;
+      int calls = 0;
+      const DecisionReply w =
+          call_until_done(mockIC, name, INTENT_ONLY, controller, 10, calls, 20);
+      check(calls == 5, name + ": expected the pass to start over, " +
+                            std::to_string(calls) + " more calls");
+      check_same(w, one_pass, name, controller);
+    }
+  }
+
+  // memory store
+  mockIC.run_test("test_decision: load Julia-1 (memory store)", load_model,
+                  LOAD_JULIA_1_MEMORY, "", silent_on_trap, controller);
+  mockIC.run_test("test_decision: budget 20 (memory store)", set_max_tokens,
+                  MAX_TOKENS_20, "", silent_on_trap, controller);
+  {
+    int calls = 0;
+    const DecisionReply w = call_until_done(
+        mockIC, "windows memory", INTENT_ONLY, controller, 10, calls, 20);
+    check(calls == 5,
+          "windows memory: expected 5 calls, got " + std::to_string(calls));
+    check_same(w, one_pass, "windows memory", controller);
+  }
+  {
+    const DecisionReply first =
+        call(mockIC, "memory no file 1", INTENT_ONLY, controller);
+    check(first.pending.size() == 1 && count_pass_files(controller) == 0,
+          "memory no file: the memory store wrote a pass file");
+    int calls = 0;
+    call_until_done(mockIC, "memory no file", INTENT_ONLY, controller, 10,
+                    calls);
+  }
+  {
+    int calls = 0;
+    const DecisionReply w = call_until_done(
+        mockIC, "memory 5 questions", PR_REQUEST, controller, 80, calls, 20);
+    check_same(w, one_pass_pr, "memory 5 questions", controller);
+  }
+  {
+    // one slot: a pass of another caller replaces it, and the first caller's
+    // pass starts over, with the same answers
+    restore_access_level(1);
+    const DecisionReply a1 =
+        call(mockIC, "memory two callers a 1", INTENT_ONLY, controller);
+    const DecisionReply b1 =
+        call(mockIC, "memory two callers b 1", INTENT_ONLY, other);
+    check(a1.pending.size() == 1 && b1.pending.size() == 1,
+          "memory two callers: expected partial passes");
+    int calls = 0;
+    const DecisionReply a = call_until_done(
+        mockIC, "memory two callers a", INTENT_ONLY, controller, 10, calls, 20);
+    check(calls == 5, "memory two callers a: expected the pass to start "
+                      "over, " +
+                          std::to_string(calls) + " more calls");
+    check_same(a, one_pass, "memory two callers a", controller);
+    const DecisionReply b = call_until_done(mockIC, "memory two callers b",
+                                            INTENT_ONLY, other, 10, calls, 20);
+    check(calls == 5, "memory two callers b: expected the pass to start "
+                      "over, " +
+                          std::to_string(calls) + " more calls");
+    check_same(b, one_pass, "memory two callers b", other);
+    restore_access_level(0);
+  }
+  {
+    // a pass of another request of the same caller replaces it too
+    const DecisionReply a1 =
+        call(mockIC, "memory two requests a 1", INTENT_ONLY, controller);
+    const DecisionReply b1 =
+        call(mockIC, "memory two requests b 1", INTENT_ONLY_SCOPED, controller);
+    check(a1.pending.size() == 1 && b1.pending.size() == 1,
+          "memory two requests: expected partial passes");
+    int calls = 0;
+    const DecisionReply a = call_until_done(mockIC, "memory two requests a",
+                                            INTENT_ONLY, controller, 10, calls);
+    check(calls == 5, "memory two requests a: expected the pass to start over");
+    check_same(a, one_pass, "memory two requests a", controller);
+    const DecisionReply b =
+        call_until_done(mockIC, "memory two requests b", INTENT_ONLY_SCOPED,
+                        controller, 10, calls);
+    check(calls == 5, "memory two requests b: expected the pass to start over");
+    check_same(b, one_pass, "memory two requests b", controller);
+  }
+  {
+    // a reload empties the slot: the pass starts over
+    const DecisionReply first =
+        call(mockIC, "memory reload 1", INTENT_ONLY, controller);
+    check(first.pending.size() == 1,
+          "memory reload 1: expected a partial pass");
+    mockIC.run_test("test_decision: reload Julia-1 (memory store)", load_model,
+                    LOAD_JULIA_1_MEMORY, "", silent_on_trap, controller);
+    int calls = 0;
+    const DecisionReply w = call_until_done(mockIC, "memory reload",
+                                            INTENT_ONLY, controller, 10, calls);
+    check(calls == 5, "memory reload: expected the pass to start over, " +
+                          std::to_string(calls) + " calls");
+    check_same(w, one_pass, "memory reload", controller);
+  }
+  {
+    // run_decision_full: the same answers, and a question's tokens counted
+    // once over its steps
+    const DecisionReply f = call(mockIC, "windows full", INTENT_ONLY,
+                                 controller, run_decision_full);
+    check_same(f, one_pass, "windows full", controller);
+    check(f.input_tokens == one_pass.input_tokens,
+          "windows full: input_tokens " + std::to_string(f.input_tokens) +
+              " != " + std::to_string(one_pass.input_tokens));
+    const DecisionReply f5 = call(mockIC, "windows full 5 questions",
+                                  PR_REQUEST, controller, run_decision_full);
+    check_same(f5, one_pass_pr, "windows full 5 questions", controller);
+    check(f5.input_tokens == one_pass_pr.input_tokens,
+          "windows full 5 questions: input_tokens " +
+              std::to_string(f5.input_tokens) +
+              " != " + std::to_string(one_pass_pr.input_tokens));
+  }
+
+  // --- --decision-pass-store takes file or memory: anything else is a
+  //     BadRequest, and the loaded model stays
+  {
+    const std::string hex_text = "6d7573742062652066696c65206f72206d656d6f7279";
+    for (const auto &[what, load] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"bogus", LOAD_TINYLAYA_BAD_STORE},
+             {"no value", LOAD_JULIA_1_NO_STORE_VALUE}}) {
+      std::string out;
+      mockIC.run_test("test_decision: load with a bad pass store (" + what +
+                          ")",
+                      load_model, load, "", silent_on_trap, controller, &out);
+      check(out.find(hex_text) != std::string::npos,
+            "bad pass store (" + what + "): expected 'must be file or memory'");
+    }
+    const DecisionReply r =
+        call(mockIC, "after a bad pass store", INTENT_ONLY, controller);
+    check(r.label == "Ok", "after a bad pass store: Julia-1 is not loaded");
+    int calls = 0;
+    call_until_done(mockIC, "after a bad pass store", INTENT_ONLY, controller,
+                    10, calls);
+  }
+  {
+    std::error_code ec;
+    std::filesystem::remove(".canister_cache/" + controller +
+                                "/sessions/windows",
+                            ec); // empty by now
   }
 
   // --- leave no partial answers behind (native runs share .canister_cache):

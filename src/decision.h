@@ -2,6 +2,7 @@
 
 #include "wasm_symbol.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -32,9 +33,82 @@ bool decision_state_pinned(const std::string &file, uint64_t now_ns);
 // Removes a stored kev state with its stamp and pin files
 void remove_decision_state(const std::string &state_path);
 
+// Where a laya pass over several steps keeps the hidden state between them,
+// chosen at load_model with --decision-pass-store (a canister option, not a
+// llama.cpp arg): file (default), a per-principal file next to the request's
+// answers; memory, one slot in the heap, for a single tenant.
+enum class decision_pass_store { file, memory };
+
+// Moves --decision-pass-store <file|memory> from argv into store, and shrinks
+// argc. Returns false, with error set, on another value.
+bool take_decision_args(int &argc, char **argv, decision_pass_store &store,
+                        std::string &error);
+
+// A cost that grows linearly, fixed + rate * x, fitted on two measurements:
+// the one with the smallest x and the one with the largest.
+struct cost_line {
+  double x_lo = 0, y_lo = 0, x_hi = 0, y_hi = 0; // x_hi = 0: none measured
+
+  bool known() const { return x_hi > 0; }
+  void measured(double x, double y) {
+    if (!known() || x < x_lo) {
+      x_lo = x;
+      y_lo = y;
+    }
+    if (!known() || x >= x_hi) {
+      x_hi = x;
+      y_hi = y;
+    }
+  }
+  // the fitted cost, 0 when nothing is measured yet
+  double raw(double x) const {
+    if (!known()) {
+      return 0;
+    }
+    double rate = y_hi / x_hi; // one measurement: no fixed part, which over-
+    double fixed = 0;          // estimates any larger x
+    if (x_hi > x_lo) {
+      rate = std::max(0.0, (y_hi - y_lo) / (x_hi - x_lo));
+      fixed = std::max(0.0, y_lo - rate * x_lo);
+    }
+    return fixed + rate * x;
+  }
+  // with a margin of 10%
+  double estimate(double x) const { return 1.1 * raw(x); }
+};
+
+// The instructions of a window of a laya pass (see answer_laya) over n
+// tokens: `enc` its encoder layers (x = n * layers), `head` the final norm and
+// the decision head (x = n), measured on this model since it was loaded. A
+// window that runs both splits its cost by what is known of either.
+struct laya_cost {
+  cost_line enc, head;
+
+  bool known() const { return enc.known() && head.known(); }
+  void measured(double n, int32_t layers, bool with_head, double y) {
+    if (!with_head) {
+      enc.measured(n * layers, y);
+    } else if (layers == 0) {
+      head.measured(n, y);
+    } else if (enc.known()) {
+      head.measured(n, std::max(0.0, y - enc.raw(n * layers)));
+    } else if (head.known()) {
+      enc.measured(n * layers, std::max(0.0, y - head.raw(n)));
+    }
+  }
+  // 0 when what the window runs is not measured yet
+  double estimate(double n, int32_t layers, bool with_head) const {
+    if ((layers > 0 && !enc.known()) || (with_head && !head.known())) {
+      return 0;
+    }
+    return (layers > 0 ? enc.estimate(n * layers) : 0) +
+           (with_head ? head.estimate(n) : 0);
+  }
+};
+
 // Lifecycle: load_model calls decision_init after a successful load, and
 // icpp_free_model calls decision_reset.
-void decision_init(const llama_model *model);
+void decision_init(const llama_model *model, decision_pass_store store);
 void decision_reset();
 
 // True when the loaded model is a decision model (of any decision type).

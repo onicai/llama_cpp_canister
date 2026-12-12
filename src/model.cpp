@@ -2,6 +2,7 @@
 
 #include "model.h"
 #include "auth.h"
+#include "decision.h"
 #include "http.h"
 #include "main_.h"
 #include "max_tokens.h"
@@ -40,13 +41,17 @@ void load_model() {
   // Get the data from the wire and prepare arguments for main_
   auto [argc, argv, args] = get_args_for_main(ic_api);
 
-  // --embedding and --pooling are not llama-cli args (see utils.h): check the
-  // rest here, on a copy, and leave all of them to main_.
+  // --embedding, --pooling (see utils.h) and --decision-pass-store (see
+  // decision.h) are not llama-cli args: check the rest here, on a copy, and
+  // leave all of them to main_.
   std::vector<char *> argv_check = argv;
   int argc_check = argc;
   EmbeddingArgs embedding_args;
+  decision_pass_store pass_store = decision_pass_store::file;
   if (!take_embedding_args(argc_check, argv_check.data(), embedding_args,
-                           error_msg)) {
+                           error_msg) ||
+      !take_decision_args(argc_check, argv_check.data(), pass_store,
+                          error_msg)) {
     send_output_record_result_error_to_wire(
         ic_api, Http::StatusCode::BadRequest, error_msg);
     return;

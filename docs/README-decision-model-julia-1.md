@@ -15,14 +15,14 @@
 
 ## Headline results (local replica, llama_cpp_canister with llama.cpp b11476)
 
-| Measure                         | Value                                                     |
-|---------------------------------|-----------------------------------------------------------|
-| gguf                            | Julia-1-Q8_0.gguf, 168,166,496 bytes                      |
-| heap after `load_model`         | 316 MB (`wasm_heap_bytes = 316_276_736`)                  |
-| instructions per token          | ~170-180 M                                                |
-| max tokens per question         | ~210 per update call (209 tokens = 37.6 B instructions)   |
-| one 87-token question           | ~14.9 B instructions, ~14.9 B cycles on the local replica |
-| `max_tokens_update`             | 0: each call stops itself before the IC's limit           |
+| Measure                 | Value                                                          |
+|-------------------------|----------------------------------------------------------------|
+| gguf                    | Julia-1-Q8_0.gguf, 168,166,496 bytes                           |
+| heap after `load_model` | 316 MB (`wasm_heap_bytes = 316_276_736`)                       |
+| instructions per token  | ~170-180 M                                                     |
+| max tokens per question | up to `--ubatch-size`: a longer one runs over several messages |
+| one 87-token question   | ~14.9 B instructions, ~14.9 B cycles on the local replica      |
+| `max_tokens_update`     | 0: each call stops itself before the IC's limit                |
 
 The 5-question request of llama.cpp PR #29818 (396 tokens) is answered by one
 `run_decision_full` call. The `run_decision` loop answers it in 3 update calls (161 + 152
@@ -74,12 +74,10 @@ icp canister call llama_cpp set_max_tokens '(record { max_tokens_query = 0 : nat
 
 `0` means no cap: each message answers the questions that fit, and stops before the IC's
 instruction limit; the rest is answered in the next step of a `run_decision_full`, or the
-next `run_decision` call. With ~180 M instructions per token, one question fits up to
-~210 tokens.
-
-A question longer than that does not fit one message. With no cap, the IC then rejects the
-call (`IC0522`). To get a clear `Err` with the question's token count instead, set
-`max_tokens_update` to 200: a question longer than the budget returns `Err`.
+next `run_decision` call. With ~180 M instructions per token, one message fits a question
+of up to ~210 tokens. A longer question runs in windows of encoder layers over several
+messages, with the same answer (see
+[README-decision-models.md](README-decision-models.md#long-questions-windows-of-encoder-layers)).
 
 ## Ask a question
 
@@ -127,10 +125,10 @@ deterministic: the same request on the same wasm always gives the same probabili
 - **Good:** routing and intent detection, moderation (`noul`: "is this spam?"),
   urgency triage, checking an agent's output before it acts, in 50+ languages, on short
   inputs. Act on high-confidence answers.
-- **Not good:** inputs longer than ~200 tokens per question (for a long state, use
-  [Kev-0.8B](README-decision-model-kev-0.8b.md): it stores the state, up to ~4,000
-  tokens, over several calls, while each question's instructions and options must still
-  fit in one call), and fine distinctions where the top two options are close.
+- **Not good:** fine distinctions where the top two options are close. A long input
+  works, but every question pays for all of its tokens: for a long state asked many
+  questions, [Kev-0.8B](README-decision-model-kev-0.8b.md) stores the state once and
+  every question then costs only its own tokens.
 - **State format matters.** For the PR's refund message, Julia-1 answers `refund` (0.98)
   when the state is the PR's JSON object, but `track` (0.57; llama-server CPU: 0.90) when
   the same sentence is sent as plain text. Test your state format against llama-server.

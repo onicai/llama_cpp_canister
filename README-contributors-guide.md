@@ -362,6 +362,83 @@ grep -n "ICPP-PATCH" src/llama_cpp_onicai_fork/src/models/qwen35.cpp   # expect 
 A lost patch fails the Kev-0.8B QA iteration: its 20-token `team` question then needs
 ~43 B instructions and traps with IC0522.
 
+### 6. The laya layer-window patch lives in the fork's ModernBERT graph
+
+A Julia-1 or Laya question that does not fit one update call runs in windows of encoder
+layers over several calls (`answer_laya` in `src/decision.cpp`, see
+[docs/README-decision-models.md](docs/README-decision-models.md#long-questions-windows-of-encoder-layers)).
+Upstream has no API that starts or stops a forward pass at a layer, so the fork adds
+`llama_set_layer_window` / `llama_get_layer_window_out` (`ICPP-PATCH`, in `src/llama-ext.h`).
+The window that ends a pass also runs the decision head over every token, and upstream
+evaluates the head once for each of the 3 question types. The canister reads only one, so
+the fork adds `llama_set_decision_type` too: the head runs for that type only, which
+makes it 3x cheaper. Without it, a Laya question can be at most ~130 tokens, because
+the head alone then needs ~0.22 B instructions per token. It touches six files:
+
+| File                         | What the patch does                                                                                                                                                      |
+|------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `src/llama-ext.h`            | the three API functions                                                                                                                                                  |
+| `src/llama-cparams.h`        | `layer_window_start` / `layer_window_end`, `decision_type`                                                                                                               |
+| `src/llama-context.{h,cpp}`  | sets the window and the type, and **re-plans the compute buffer when either changes** (`sched_need_reserve`); copies the hidden state out after `encode`                 |
+| `src/llama-graph.{h,cpp}`    | `t_layer_window_out`; no graph reuse across windows or types; no pooling after an early stop; masks set only when allocated                                              |
+| `src/models/modern-bert.cpp` | runs layers `[il_start, il_end)`, takes the hidden state as input after layer 0, stops early; the head for one type, its column padded with zeros to the 3-column layout |
+
+The re-plan is the subtle part: ggml's graph allocator reuses its plan by node index when
+two graphs have the same node and leaf counts, and windows of the same size do. Without
+`sched_need_reserve` the scores are wrong, or a weight is re-pointed and the call traps.
+On an upgrade, re-check it against upstream's gallocr changes.
+
+```bash
+grep -c "ICPP-PATCH-START" src/llama_cpp_onicai_fork/src/models/modern-bert.cpp   # expect 9
+grep -n "layer_window\|decision_type" src/llama_cpp_onicai_fork/src/*.cpp src/llama_cpp_onicai_fork/src/*.h src/llama_cpp_onicai_fork/src/models/modern-bert.cpp
+```
+
+A lost or broken patch fails `make test-llm-native`: the `test_decision` windows tests
+check that every split point of a Julia-1 question gives the same probabilities as one
+pass, bit for bit.
+
+## The next upgrade (from b11476)
+
+**Fork commits to carry over.** The `onicai` branch is b11476 plus these commits; as in
+upgrade 0004 (`README-0004-988190680.md`), cherry-pick them onto the new upstream tag:
+
+| Commit      | What                                                                                 |
+|-------------|--------------------------------------------------------------------------------------|
+| `20a1e5b38` | WASI shims, getenv/mmap/warmup guards, GGML_VERSION fallbacks                        |
+| `a2f83121a` | cap CPU buffer size on WASI (IC0522)                                                 |
+| `4ac8ad946` | IC0502 freed-threadpool fix                                                          |
+| `a3f40a42b` | note: `state_layout_desc` must stay exhaustive                                       |
+| `d8ae3e2ce` | b11476 fix-ups: generated version headers, jinja `unicode.h` include, IC0522 comment |
+| `f62e2a45b` | skip the LM head of a kev decision model in embeddings mode (item 5 above)           |
+| `702142008` | `llama_set_logits_last`, to restore saved logits after a state load                  |
+| `b30d2fe18` | run ModernBERT encoder layers in windows; the decision head for one type (item 6)    |
+
+Before porting each one, check whether upstream now provides it (see "Upstream llama.cpp
+first" below), and drop the commit if it does.
+
+**Upstream changes after b11476 that touch the canister** (seen on upstream master
+`e3473aa5c`, 2026-12-12; check again at the new tag):
+
+| Upstream commit                                                                                           | Why it matters here                                                                                                                                                                          |
+|-----------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `6184e92c5` model : use exact GELU for ModernBERT encoders (#30108)                                       | changes Julia-1 and Laya outputs: regenerate the decision references (below)                                                                                                                 |
+| `08dc1cea9` llama : refactor decision model api (#33305)                                                  | the decision API moved to pool spans (`llama_batch_ext_set_pool_span*`, `llama_get_embeddings_pool_span`) and `attn_scope`: re-port `src/decision.cpp` from upstream's `server-decision.cpp` |
+| `866dc60a3` ggml-alloc: reuse view parents in place (#34030)                                              | touches gallocr, where the fork's stale-pointer re-pointing lives (in `4ac8ad946`): re-check that patch and the layer-window re-plan (item 6)                                                |
+| `d293b7dad` llama : return an error instead of aborting when a batch exceeds n_batch or n_ubatch (#30523) | an abort is a trap on the IC: the canister may be able to drop some of its own batch-size checks                                                                                             |
+| `llama_set_embeddings_layer_inp` / `llama_get_embeddings_layer_inp` removed from `llama-ext.h`            | it was the only upstream hidden-state-at-a-layer API; nothing upstream starts a pass at a layer, so item 6 stays a fork patch                                                                |
+| `98709fd82` server: add more decision tests (#32578)                                                      | more reference cases for `test/test_decision.py`                                                                                                                                             |
+
+**Regenerate the decision references.** `test/test_decision.py` compares the canister
+with llama-server (CPU, `-dev none`) built from the **same** fork commit (see its module
+docstring). After the upgrade, rebuild llama-server from the new fork commit (Gate 0
+above), POST each model's request to `/v1/systemone`, and replace the `reference` values
+in `MODELS` for Julia-1 and Laya (Kev too if its outputs move). The native windows tests
+need no new values: they compare windows with one pass of the same build.
+
+**Decision checks after the upgrade**, on a local replica: `make test-llm-wasm-prebuilt`
+runs `test/test_decision.py` for Julia-1, Laya and Kev-0.8B, including a question too long
+for one message (windows of encoder layers) and both `--decision-pass-store` values.
+
 ## Upstream llama.cpp first
 
 Before adding an `ICPP-PATCH`, check that upstream llama.cpp cannot already do it; if it
