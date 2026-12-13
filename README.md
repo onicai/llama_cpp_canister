@@ -106,6 +106,9 @@ The build files (`Makefile` and its `make ...` targets, `docker/`, `icpp.toml`, 
   # Clone llama_cpp_onicai_fork (our fork of llama.cpp) into ./src
   cd src
   git clone https://github.com/onicai/llama_cpp_onicai_fork.git
+
+  # Check out the fork commit this repo builds with (version_fork.env)
+  git -C llama_cpp_onicai_fork checkout $(sed -n 's/^FORK_COMMIT=//p' ../version_fork.env)
   ```
 
   Approach 2: SSH — requires a configured GitHub SSH key
@@ -117,6 +120,9 @@ The build files (`Makefile` and its `make ...` targets, `docker/`, `icpp.toml`, 
   # Clone llama_cpp_onicai_fork into ./src
   cd src
   git clone git@github.com:onicai/llama_cpp_onicai_fork.git
+
+  # Check out the fork commit this repo builds with (version_fork.env)
+  git -C llama_cpp_onicai_fork checkout $(sed -n 's/^FORK_COMMIT=//p' ../version_fork.env)
   ```
 
   Note: If you see Permission denied (publickey) errors, use the HTTPS method above or configure an SSH key in your GitHub account.
