@@ -1262,6 +1262,7 @@ bool pass_save(decision_context &d, const laya_checkpoint &cp) {
   f.write((const char *)&id_size, sizeof(id_size));
   f.write(cp.question_id.data(), id_size);
   f.write((const char *)cp.hidden.data(), cp.hidden.size() * sizeof(float));
+  f.close(); // a write that fails at close fails the save
   return bool(f);
 }
 
