@@ -373,15 +373,15 @@ The window that ends a pass also runs the decision head over every token, and up
 evaluates the head once for each of the 3 question types. The canister reads only one, so
 the fork adds `llama_set_decision_type` too: the head runs for that type only, which
 makes it 3x cheaper. Without it, a Laya question can be at most ~130 tokens, because
-the head alone then needs ~0.22 B instructions per token. It touches six files:
+the head alone then needs ~0.22 B instructions per token. It touches seven files:
 
-| File                         | What the patch does                                                                                                                                                      |
-|------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `src/llama-ext.h`            | the three API functions                                                                                                                                                  |
-| `src/llama-cparams.h`        | `layer_window_start` / `layer_window_end`, `decision_type`                                                                                                               |
-| `src/llama-context.{h,cpp}`  | sets the window and the type, and **re-plans the compute buffer when either changes** (`sched_need_reserve`); copies the hidden state out after `encode`                 |
-| `src/llama-graph.{h,cpp}`    | `t_layer_window_out`; no graph reuse across windows or types; no pooling after an early stop; masks set only when allocated                                              |
-| `src/models/modern-bert.cpp` | runs layers `[il_start, il_end)`, takes the hidden state as input after layer 0, stops early; the head for one type, its column padded with zeros to the 3-column layout |
+| File                         | What the patch does                                                                                                                                                                                                                                       |
+|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `src/llama-ext.h`            | the three API functions                                                                                                                                                                                                                                   |
+| `src/llama-cparams.h`        | `layer_window_start` / `layer_window_end`, `decision_type`                                                                                                                                                                                                |
+| `src/llama-context.{h,cpp}`  | sets the window and the type, and **re-plans the compute buffer when either changes** (`sched_need_reserve`); copies the hidden state out after `encode`                                                                                                  |
+| `src/llama-graph.{h,cpp}`    | `t_layer_window_out`; no graph reuse across windows or types; no pooling or dense output layers after an early stop; masks set only when allocated                                                                                                        |
+| `src/models/modern-bert.cpp` | runs layers `[il_start, il_end)`, takes the hidden state as input after layer 0, stops early; the head for one type, its column padded with zeros to the 3-column layout; a head-only window on a model without a decision head selects the output tokens |
 
 The re-plan is the subtle part: ggml's graph allocator reuses its plan by node index when
 two graphs have the same node and leaf counts, and windows of the same size do. Without
@@ -412,6 +412,7 @@ upgrade 0004 (`README-0004-988190680.md`), cherry-pick them onto the new upstrea
 | `f62e2a45b` | skip the LM head of a kev decision model in embeddings mode (item 5 above)           |
 | `702142008` | `llama_set_logits_last`, to restore saved logits after a state load                  |
 | `b30d2fe18` | run ModernBERT encoder layers in windows; the decision head for one type (item 6)    |
+| `56ba255ef` | layer windows on models without a decision head or with dense output layers         |
 
 Before porting each one, check whether upstream now provides it (see "Upstream llama.cpp
 first" below), and drop the commit if it does.

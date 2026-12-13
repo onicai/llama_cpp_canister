@@ -23,13 +23,16 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -213,16 +216,18 @@ size_t count_pass_files(const std::string &principal,
 }
 
 // A pass file in the layout of decision.cpp (pass_save): magic, version,
-// layer, n_tokens, n_embd, id size, id, then `n_floats` zero floats
-std::string pass_bytes(uint32_t magic, uint32_t version, int32_t layer,
-                       int32_t n_tokens, int32_t n_embd, uint32_t id_size,
-                       const std::string &id, size_t n_floats) {
+// load id, layer, n_tokens, n_embd, id size, id, then `n_floats` zero floats
+std::string pass_bytes(uint32_t magic, uint32_t version, uint64_t load_id,
+                       int32_t layer, int32_t n_tokens, int32_t n_embd,
+                       uint32_t id_size, const std::string &id,
+                       size_t n_floats) {
   std::string b;
   auto put = [&b](const void *p, size_t n) {
     b.append(static_cast<const char *>(p), n);
   };
   put(&magic, 4);
   put(&version, 4);
+  put(&load_id, 8);
   put(&layer, 4);
   put(&n_tokens, 4);
   put(&n_embd, 4);
@@ -454,6 +459,8 @@ void test_decision(MockIC &mockIC) {
       "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265066d656d6f7279";
   const std::string INTENT_ONLY_SCOPED =
       "4449444c086c0494e3e5c6070191ecada008028dcddc9e0b03dee6f8ff0d066e716b02c8dc858a0371cdf1cbbe03716d046c03dbb70171d4c2a7b80405a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d076c039f93c60271fc91f4f8057194a5a3a60b710100010777696e646f77730098017b226d657373616765223a202248692c204920776173206368617267656420747769636520666f72206d79206f7264657220233434373120616e6420492077616e74206120726566756e642e222c2022706c616e223a202270726f222c20226f72646572223a207b226964223a20343437312c20226974656d73223a205b2270686f6e652063617365222c202263686172676572225d7d7d0106696e74656e74021c5768617420646f65732074686520637573746f6d65722077616e743f0406726566756e641077616e7473206d6f6e6579206261636b06696e74656e740663616e63656c1877616e747320746f2063616e63656c20616e206f7264657206696e74656e7405747261636b1f77616e747320746f206b6e6f7720776865726520616e206f7264657220697306696e74656e74056f746865720d616e797468696e6720656c736506696e74656e74";
+  const std::string MAX_TOKENS_2_63 =
+      "4449444c016c02deb5daad0478f3a29d8e0778010000000000000000000000000000000080";
   const std::string LOAD_JULIA_1_FILE =
       "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f72650466696c65";
   const std::string LOAD_JULIA_1_NO_STORE_VALUE =
@@ -606,7 +613,7 @@ void test_decision(MockIC &mockIC) {
   const int32_t JULIA_1_N_EMBD = 384;
   const int32_t INTENT_TOKENS = 87;
   const uint32_t PASS_MAGIC = 0x7361706c;
-  const uint32_t PASS_VERSION = 1;
+  const uint32_t PASS_VERSION = 2;
   const std::string other{"rrkah-fqaaa-aaaaa-aaaaq-cai"}; // a second caller
   mockIC.run_test("test_decision: no budget (windows)", set_max_tokens,
                   MAX_TOKENS_0, "", silent_on_trap, controller);
@@ -702,8 +709,9 @@ void test_decision(MockIC &mockIC) {
     restore_access_level(0);
   }
   {
-    // a reload of the same model continues the pass (the same model, the same
-    // request: the same pass file); --decision-pass-store file is accepted
+    // a reload starts the pass over, also of the same model: the model's
+    // identity does not cover the weights; --decision-pass-store file is
+    // accepted
     const DecisionReply first =
         call(mockIC, "reload file 1", INTENT_ONLY, controller);
     check(first.pending.size() == 1, "reload file 1: expected a partial pass");
@@ -712,67 +720,116 @@ void test_decision(MockIC &mockIC) {
     int calls = 0;
     const DecisionReply w = call_until_done(mockIC, "reload file", INTENT_ONLY,
                                             controller, 10, calls, 20);
-    check(calls == 4, "reload file: expected the pass to continue, " +
-                          std::to_string(calls) + " more calls");
+    check(calls == 5, "reload file: expected the pass to start over, " +
+                          std::to_string(calls) + " calls");
     check_same(w, one_pass, "reload file", controller);
   }
   {
-    // a pass file that is not a valid pass of this question is not used: the
-    // pass starts over (5 calls instead of the 4 that continue it)
+    // a pass file that is not a valid pass of this question in this load is
+    // not used: the pass starts over (5 calls instead of the 4 that continue
+    // it). The pass file the canister wrote itself, put back, continues.
     const size_t full = size_t(INTENT_TOKENS) * JULIA_1_N_EMBD;
-    const std::vector<std::pair<std::string, std::string>> bad_files = {
-        {"not a pass file", "not a pass file"},
-        {"empty", ""},
-        {"another magic", pass_bytes(0x12345678, PASS_VERSION, 5, INTENT_TOKENS,
-                                     JULIA_1_N_EMBD, 6, "intent", full)},
-        {"another version", pass_bytes(PASS_MAGIC, 2, 5, INTENT_TOKENS,
-                                       JULIA_1_N_EMBD, 6, "intent", full)},
-        {"truncated hidden state",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, JULIA_1_N_EMBD,
-                    6, "intent", 10)},
-        {"another question",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, JULIA_1_N_EMBD,
-                    6, "urgent", full)},
+    using make_bytes =
+        std::function<std::string(uint64_t, const std::string &)>;
+    auto bytes = [&](uint32_t magic, uint32_t version, int64_t load_delta,
+                     int32_t layer, int32_t n_tokens, int32_t n_embd,
+                     uint32_t id_size, const std::string &id,
+                     size_t n_floats) -> make_bytes {
+      return [=](uint64_t load_id, const std::string &) {
+        return pass_bytes(magic, version, load_id + load_delta, layer, n_tokens,
+                          n_embd, id_size, id, n_floats);
+      };
+    };
+    const uint32_t M = PASS_MAGIC, V = PASS_VERSION;
+    const int32_t T = INTENT_TOKENS, E = JULIA_1_N_EMBD;
+    const std::vector<std::tuple<std::string, make_bytes, int>> cases = {
+        {"its own file, put back",
+         [](uint64_t, const std::string &own) { return own; }, 4},
+        {"not a pass file",
+         [](uint64_t, const std::string &) { return "not a pass file"; }, 5},
+        {"empty", [](uint64_t, const std::string &) { return ""; }, 5},
+        {"another magic", bytes(0x12345678, V, 0, 5, T, E, 6, "intent", full),
+         5},
+        {"another version", bytes(M, 1, 0, 5, T, E, 6, "intent", full), 5},
+        {"another load", bytes(M, V, 1, 5, T, E, 6, "intent", full), 5},
+        {"truncated hidden state", bytes(M, V, 0, 5, T, E, 6, "intent", 10), 5},
+        {"another question", bytes(M, V, 0, 5, T, E, 6, "urgent", full), 5},
         {"another token count",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS - 1,
-                    JULIA_1_N_EMBD, 6, "intent",
-                    size_t(INTENT_TOKENS - 1) * JULIA_1_N_EMBD)},
+         bytes(M, V, 0, 5, T - 1, E, 6, "intent", size_t(T - 1) * E), 5},
         {"another n_embd",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS, 128, 6,
-                    "intent", size_t(INTENT_TOKENS) * 128)},
-        {"layer 0", pass_bytes(PASS_MAGIC, PASS_VERSION, 0, INTENT_TOKENS,
-                               JULIA_1_N_EMBD, 6, "intent", full)},
+         bytes(M, V, 0, 5, T, 128, 6, "intent", size_t(T) * 128), 5},
+        {"layer 0", bytes(M, V, 0, 0, T, E, 6, "intent", full), 5},
         // JULIA_1_ENC_LAYERS itself is a pass whose head is left
         {"layer past the encoder",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, JULIA_1_ENC_LAYERS + 1,
-                    INTENT_TOKENS, JULIA_1_N_EMBD, 6, "intent", full)},
-        {"negative layer",
-         pass_bytes(PASS_MAGIC, PASS_VERSION, -3, INTENT_TOKENS, JULIA_1_N_EMBD,
-                    6, "intent", full)},
+         bytes(M, V, 0, JULIA_1_ENC_LAYERS + 1, T, E, 6, "intent", full), 5},
+        {"negative layer", bytes(M, V, 0, -3, T, E, 6, "intent", full), 5},
         // sizes that would allocate without bound are refused before reading
-        {"huge token count", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, 1 << 30,
-                                        JULIA_1_N_EMBD, 6, "intent", 0)},
-        {"negative token count", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, -1,
-                                            JULIA_1_N_EMBD, 6, "intent", 0)},
-        {"huge id size", pass_bytes(PASS_MAGIC, PASS_VERSION, 5, INTENT_TOKENS,
-                                    JULIA_1_N_EMBD, 0xffffffffu, "intent", 0)},
+        {"huge token count", bytes(M, V, 0, 5, 1 << 30, E, 6, "intent", 0), 5},
+        {"negative token count", bytes(M, V, 0, 5, -1, E, 6, "intent", 0), 5},
+        {"huge id size", bytes(M, V, 0, 5, T, E, 0xffffffffu, "intent", 0), 5},
     };
-    for (const auto &[what, bytes] : bad_files) {
-      const std::string name = "bad pass file (" + what + ")";
+    for (const auto &[what, make, expected_calls] : cases) {
+      const std::string name = "pass file (" + what + ")";
       const DecisionReply first =
           call(mockIC, name + " 1", INTENT_ONLY, controller);
       const auto files = pass_files(controller);
       check(first.pending.size() == 1 && files.size() == 1,
             name + ": expected a partial pass");
       if (files.size() != 1) continue;
-      std::ofstream(files[0], std::ios::binary | std::ios::trunc) << bytes;
+      std::string own;
+      {
+        std::ifstream f(files[0], std::ios::binary);
+        own.assign(std::istreambuf_iterator<char>(f), {});
+      }
+      uint64_t load_id = 0;
+      check(own.size() > 16, name + ": the canister wrote no pass file");
+      if (own.size() > 16) std::memcpy(&load_id, own.data() + 8, 8);
+      std::ofstream(files[0], std::ios::binary | std::ios::trunc)
+          << make(load_id, own);
       int calls = 0;
       const DecisionReply w =
           call_until_done(mockIC, name, INTENT_ONLY, controller, 10, calls, 20);
-      check(calls == 5, name + ": expected the pass to start over, " +
-                            std::to_string(calls) + " more calls");
+      check(calls == expected_calls,
+            name + ": expected " + std::to_string(expected_calls) +
+                " more calls, got " + std::to_string(calls));
       check_same(w, one_pass, name, controller);
     }
+  }
+  {
+    // a question id longer than a file name: its pass file holds it, and the
+    // pass continues
+    std::string long_id_request = INTENT_ONLY;
+    const std::string intent_hex = "06696e74656e74"; // "intent"
+    std::string long_id_hex = "8827";                // 5000, LEB128
+    for (int i = 0; i < 5000; i++)
+      long_id_hex += "78"; // "x"
+    for (size_t at = long_id_request.find(intent_hex); at != std::string::npos;
+         at = long_id_request.find(intent_hex, at + long_id_hex.size())) {
+      long_id_request.replace(at, intent_hex.size(), long_id_hex);
+    }
+    int calls = 0;
+    const DecisionReply w = call_until_done(
+        mockIC, "long question id", long_id_request, controller, 10, calls, 20);
+    check(calls == 5,
+          "long question id: expected 5 calls, got " + std::to_string(calls));
+    check(w.label == "Ok" && w.pending.empty() &&
+              w.p_probability == one_pass.p_probability,
+          "long question id: the answers differ from one pass " + w.err_text);
+    check(count_pass_files(controller) == 0,
+          "long question id: a pass file was left behind");
+  }
+  {
+    // a budget so large that budget x encoder layers does not fit 64 bits:
+    // no cap, one call
+    mockIC.run_test("test_decision: budget 2^63", set_max_tokens,
+                    MAX_TOKENS_2_63, "", silent_on_trap, controller);
+    const DecisionReply r =
+        call(mockIC, "budget 2^63", INTENT_ONLY, controller);
+    check(r.label == "Ok" && r.pending.empty() &&
+              r.p_probability == one_pass.p_probability,
+          "budget 2^63: expected the whole pass in one call " + r.err_text);
+    mockIC.run_test("test_decision: budget 20 (after 2^63)", set_max_tokens,
+                    MAX_TOKENS_20, "", silent_on_trap, controller);
   }
 
   // memory store

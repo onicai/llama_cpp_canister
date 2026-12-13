@@ -196,6 +196,10 @@ struct decision_context {
   laya_cost cost;
   decision_pass_store pass_store = decision_pass_store::file;
   laya_checkpoint pass_slot; // the memory store
+  // laya: this load of the model, in its pass files: a pass file of an
+  // earlier load_model is not continued, even of a model with the same
+  // identity (the identity does not cover the weights)
+  uint64_t load_id = 0;
 };
 
 decision_context g_decision;
@@ -223,6 +227,9 @@ void init(decision_context &d, const llama_model *model,
           decision_pass_store pass_store) {
   d = decision_context(); // the model can be reloaded
   d.pass_store = pass_store;
+  // the IC time, and a count for loads at the same time (native tests)
+  static uint64_t n_loads = 0;
+  d.load_id = IC_API::time() + ++n_loads;
 
   const common_decision_type model_type = common_get_decision_type(model);
   if (model_type == COMMON_DECISION_TYPE_NONE) {
@@ -1193,34 +1200,42 @@ std::string scores_note(const decision_context &d, const decision_question &q,
 // limit of every step of run_decision_full after its first.
 const uint64_t DECISION_CALLBACK_INSTRUCTIONS = 34000000000ULL;
 
+// a * b, or UINT64_MAX when that does not fit
+uint64_t saturating_mul(uint64_t a, uint64_t b) {
+  return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
+}
+
 // The store of a laya pass between steps (see decision_pass_store): a file,
 // or the one slot in the heap. A checkpoint is the hidden state of one
 // question: a request answers its questions in order, one at a time.
 const uint32_t LAYA_PASS_MAGIC = 0x7361706c; // "lpas"
-const uint32_t LAYA_PASS_VERSION = 1;
+const uint32_t LAYA_PASS_VERSION = 2;
 
+// The pass at path, if it is the one of question `id` over n tokens, saved
+// since the model was loaded. Reads only what that pass can hold.
 bool pass_load(const decision_context &d, const std::string &path,
-               laya_checkpoint &cp) {
+               const std::string &id, int32_t n, laya_checkpoint &cp) {
   if (d.pass_store == decision_pass_store::memory) {
     if (d.pass_slot.path != path) {
       return false;
     }
     cp = d.pass_slot;
-    return true;
+    return cp.question_id == id && cp.n_tokens == n;
   }
   std::ifstream f(path, std::ios::binary);
   uint32_t magic = 0, version = 0, id_size = 0;
+  uint64_t load_id = 0;
   int32_t n_embd = 0;
   f.read((char *)&magic, sizeof(magic));
   f.read((char *)&version, sizeof(version));
+  f.read((char *)&load_id, sizeof(load_id));
   f.read((char *)&cp.layer, sizeof(cp.layer));
   f.read((char *)&cp.n_tokens, sizeof(cp.n_tokens));
   f.read((char *)&n_embd, sizeof(n_embd));
   f.read((char *)&id_size, sizeof(id_size));
   if (!f || magic != LAYA_PASS_MAGIC || version != LAYA_PASS_VERSION ||
-      n_embd != d.n_embd || cp.n_tokens <= 0 ||
-      cp.n_tokens > (int32_t)llama_n_ubatch(icpp_persisted_ctx()) ||
-      id_size > MAX_FILENAME_SIZE) {
+      load_id != d.load_id || n_embd != d.n_embd || cp.n_tokens != n ||
+      id_size != id.size()) {
     return false;
   }
   cp.question_id.resize(id_size);
@@ -1228,7 +1243,7 @@ bool pass_load(const decision_context &d, const std::string &path,
   cp.hidden.resize(size_t(cp.n_tokens) * n_embd);
   f.read((char *)cp.hidden.data(), cp.hidden.size() * sizeof(float));
   cp.path = path;
-  return bool(f);
+  return bool(f) && cp.question_id == id;
 }
 
 bool pass_save(decision_context &d, const laya_checkpoint &cp) {
@@ -1240,6 +1255,7 @@ bool pass_save(decision_context &d, const laya_checkpoint &cp) {
   const uint32_t id_size = cp.question_id.size();
   f.write((const char *)&LAYA_PASS_MAGIC, sizeof(LAYA_PASS_MAGIC));
   f.write((const char *)&LAYA_PASS_VERSION, sizeof(LAYA_PASS_VERSION));
+  f.write((const char *)&d.load_id, sizeof(d.load_id));
   f.write((const char *)&cp.layer, sizeof(cp.layer));
   f.write((const char *)&cp.n_tokens, sizeof(cp.n_tokens));
   f.write((const char *)&d.n_embd, sizeof(d.n_embd));
@@ -1373,7 +1389,8 @@ std::string answer_laya(llama_context *ctx, decision_context &d,
   auto layers_that_fit = [&](int32_t n, int32_t start, uint64_t used) {
     int32_t layers = n_layer - start;
     if (budget > 0) {
-      layers = std::min<int64_t>(layers, (budget * n_layer - used) / n);
+      layers = std::min<uint64_t>(layers,
+                                  (saturating_mul(budget, n_layer) - used) / n);
     }
     if (guard_on) {
       if (!d.cost.enc.known()) {
@@ -1416,8 +1433,8 @@ std::string answer_laya(llama_context *ctx, decision_context &d,
     }
     laya_checkpoint cp;
     int32_t start = 0; // n_layer: the head is left
-    if (pass_load(d, pass_path, cp) && cp.question_id == t.q->id &&
-        cp.n_tokens == n && cp.layer > 0 && cp.layer <= n_layer) {
+    if (pass_load(d, pass_path, t.q->id, n, cp) && cp.layer > 0 &&
+        cp.layer <= n_layer) {
       start = cp.layer;
       log_line(t.q->id + ": continues its pass after " + std::to_string(start) +
                " of " + std::to_string(n_layer) + " encoder layers");
@@ -2100,7 +2117,8 @@ decision_step run_decision_step(const decision_request &req,
       return r;
     }
     // a laya pass can run one encoder layer per call
-    if (budget > 0 && n > (kev ? budget : budget * d.n_layer_enc)) {
+    if (budget > 0 &&
+        n > (kev ? budget : saturating_mul(budget, d.n_layer_enc))) {
       r.error = "questions." + q.id + ": the prompt has " + std::to_string(n) +
                 " tokens, more than one update call can evaluate" +
                 (kev ? "" : " in one encoder layer") +
