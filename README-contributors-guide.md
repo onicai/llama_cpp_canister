@@ -413,7 +413,7 @@ upgrade 0004 (`README-0004-988190680.md`), cherry-pick them onto the new upstrea
 | `702142008` | `llama_set_logits_last`, to restore saved logits after a state load                  |
 | `b30d2fe18` | run ModernBERT encoder layers in windows; the decision head for one type (item 6)    |
 | `56ba255ef` | layer windows on models without a decision head or with dense output layers          |
-| `015364fd3` | clear the layer window output when an encode starts                                 |
+| `015364fd3` | clear the layer window output when an encode starts                                  |
 
 Before porting each one, check whether upstream now provides it (see "Upstream llama.cpp
 first" below), and drop the commit if it does.
