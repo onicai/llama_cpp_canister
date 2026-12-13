@@ -1061,6 +1061,9 @@ request, and emptied by `load_model`. A `load_model` always starts a pass over.
 (see [Access control](#access-control)).
 
 ```bash
+# models/model.gguf must be Julia-1 or Laya: upload it as in its guide
+# (docs/README-decision-model-julia-1.md, docs/README-decision-model-Laya.md)
+
 # The default: one file per caller and scope (several callers)
 icp canister call llama_cpp -e local load_model '(record { args = vec { "--model"; "models/model.gguf"; "--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"; "--decision-pass-store"; "file" } })'
 
