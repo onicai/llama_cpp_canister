@@ -208,6 +208,11 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
   if (!take_embedding_args(argc, argv, embedding_args, icpp_error_msg)) {
     return 1;
   }
+  // --decision-pass-store (see decision.h)
+  decision_pass_store pass_store = decision_pass_store::file;
+  if (!take_decision_args(argc, argv, pass_store, icpp_error_msg)) {
+    return 1;
+  }
   // ICPP-PATCH-END
 
   if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_COMPLETION,
@@ -347,7 +352,7 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
 
     // ICPP-PATCH: set up (or clear) the decision model state for EVERY load
     // path: load_model, and run_update/run_query with --model.
-    if (model) decision_init(model);
+    if (model) decision_init(model, pass_store);
   } else {
     LOG_INF("%s: reusing the model & context loaded in a previous call\n",
             __func__);

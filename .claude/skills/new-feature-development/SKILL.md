@@ -66,6 +66,16 @@ git checkout -b feature/<name>   # off main
 - `icpp.toml` auto-globs `src/*.cpp` and `native/*.cpp` — no build-config edit
   needed for new files.
 
+### A feature that needs a fork change
+
+Check upstream llama.cpp first ("Upstream llama.cpp first" in `CLAUDE.md`). If an
+`ICPP-PATCH` is still needed, it is a separate commit on the fork's `onicai` branch (get
+the maintainer's approval first), followed by a `version_fork.env` bump. Every fork
+commit has to be carried over at the next llama.cpp upgrade, so add it to "The next
+upgrade" in `README-contributors-guide.md`, with the check that proves it survived (a
+grep and the test that fails without it), as item 6 there does for the laya
+layer-window patch.
+
 ## 5. Test
 
 - **Native MockIC**: `native/test_<feature>.{cpp,h}`; wire `#include` + call

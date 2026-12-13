@@ -256,6 +256,10 @@ the instruction limits, logging into the canister log, state that persists acros
 one seems needed, say in the PR why upstream cannot do it, and get the maintainer's approval
 before the fork commit.
 
+Every fork commit, and the upstream changes to handle at the next llama.cpp upgrade, are
+listed in "The next upgrade" in `README-contributors-guide.md`: keep that list current when
+you add a fork commit.
+
 ## Workflow for Adding Security Fixes
 
 1. **Add constants** to `src/utils.h` if needed

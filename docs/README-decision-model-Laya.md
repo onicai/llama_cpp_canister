@@ -14,23 +14,25 @@
 
 ## Headline results (local replica, llama_cpp_canister with llama.cpp b11476)
 
-| Measure                         | Value                                                 |
-|---------------------------------|-------------------------------------------------------|
-| gguf                            | Laya-Q8_0.gguf, 449,397,600 bytes                     |
-| heap after `load_model`         | 686 MB (`wasm_heap_bytes = 686_227_456`)              |
-| instructions per token          | ~1.2 B (about 7x Julia-1)                             |
-| max tokens per question         | **33 per update call** (34 exceeds 40 B instructions) |
-| one 29-token question           | ~34.5 B cycles on the local replica                   |
-| `max_tokens_update`             | 0: each call stops itself before the IC's limit       |
-| accuracy vs llama-server (CPU)  | within 0.011 on every probability                     |
+| Measure                        | Value                                                        |
+|--------------------------------|--------------------------------------------------------------|
+| gguf                           | Laya-Q8_0.gguf, 449,397,600 bytes                            |
+| heap after `load_model`        | 686 MB (`wasm_heap_bytes = 686_227_456`)                     |
+| instructions per token         | ~1.05 B (about 7x Julia-1)                                   |
+| max tokens per question        | ~390, over several calls above ~33; a longer one is an `Err` |
+| one 29-token question          | ~34.5 B cycles on the local replica                          |
+| `max_tokens_update`            | 0: each call stops itself before the IC's limit              |
+| accuracy vs llama-server (CPU) | within 0.011 on every probability                            |
 
 Laya is numerically stable: llama-server reproduces the PR #29818 reference table to
 0.004, and the canister matches llama-server to 0.011.
 
 ## Prompts must be compact
 
-Each question is one forward pass over question + options + state, and it must fit in 33
-tokens. Laya's template spends tokens on structure, so write tight questions:
+Each question is one forward pass over question + options + state. One update call fits
+33 tokens; a longer question runs in windows of encoder layers over several calls, with the
+same answer, at ~1.05 B instructions per token, up to ~390 tokens. Laya's template spends
+tokens on structure, so tight questions keep the cost down:
 
 | Question                                                                                           | Tokens |
 |----------------------------------------------------------------------------------------------------|--------|
@@ -81,19 +83,29 @@ icp canister call llama_cpp load_model '(record { args = vec {"--model"; "models
 icp canister call llama_cpp set_max_tokens '(record { max_tokens_query = 0 : nat64; max_tokens_update = 0 : nat64 })' -e local
 ```
 
-`0` means no cap: a call answers one question, then stops before the IC's instruction
-limit. A question fits up to 33 tokens. A longer one does not fit one message. Once the
-canister has answered a question since `load_model`, it knows Laya's cost per token, and
-returns an `Err` for a question that would not fit. The first question after `load_model`
-is not checked: if it is too long, the IC rejects the call (`IC0522`). To always get a
-clear `Err` with the question's token count, set `max_tokens_update` to 32.
+`0` means no cap: each message runs what fits, and stops before the IC's instruction
+limit. A question that does not fit runs in windows of encoder layers (Laya has 28) over
+several messages, keeping the hidden state between them (see
+[README-decision-models.md](README-decision-models.md#long-questions-windows-of-encoder-layers)).
+The answer is the same as from one pass.
 
-**Send one question per request.** `run_decision_full` answers the first question of a
-request in the call's first message, which has room for any one Laya question (up to 33
-tokens, ~39B instructions). Further questions would run after a yield, where each step
-keeps under 34B instructions (the IC allows 38B there). The questions measured below take
-29 to 32 tokens and 34.5B to 38.4B, so none of them fits there: `run_decision_full` then
-returns an error for the second question. So send each question in its own request.
+`run_decision_full` answers a whole request in one call. Measured on a local replica,
+right after `load_model` (the first request also measures the cost of the head):
+
+| Request                                       | Tokens | Instructions                  | Time   |
+|-----------------------------------------------|--------|-------------------------------|--------|
+| 3 compact questions (`test/test_decision.py`) | 92     | 98.7 B                        | 10.1 s |
+| the 5 questions of PR #29818                  | 414    | 417.6 B                       | 43.5 s |
+| 1 question, the compact state 12x             | 150    | 152.2 B                       | 15.2 s |
+| 1 question, the compact state 20x             | 238    | 242.3 B                       | 24.7 s |
+| 1 question, the compact state 26x             | 304    | 312.9 B                       | 32.0 s |
+| 1 question, the compact state 34x             | 392    | 414.6 B                       | 42.9 s |
+| 1 question, the compact state 40x             | 458    | `Err`: its head needs ~39.9 B | 0.3 s  |
+
+The last window of a question runs the decision head over all its tokens, and that has to
+fit one message: ~390 tokens. A longer question returns an `Err` that names it, before
+any window runs. The state is what makes a question long: the model's template cuts the
+question's instructions and options to the model's `max_head_tokens`.
 
 ## Ask a question
 
