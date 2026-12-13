@@ -1040,6 +1040,41 @@ icp canister call llama_cpp -e local get_creation_timestamp_ns '(record {filenam
 icp canister call llama_cpp -e local filesystem_remove '(record {filename = "<filename>"})'
 ```
 
+# Long decision questions (Julia-1, Laya)
+
+A Julia-1 or Laya question too long for one update call runs in windows of
+encoder layers over several calls, with the same answers as one pass (Laya: up to
+~390 tokens per question). `run_decision` returns the question as pending and the
+next call continues it; `run_decision_full` does that in its own steps. Between
+calls the canister keeps the hidden state of the question in the **pass store**,
+chosen with the canister option `--decision-pass-store` of `load_model`. The details
+are in [docs/README-decision-models.md](docs/README-decision-models.md#long-questions-windows-of-encoder-layers).
+
+**Lifecycle.** Nothing to start or stop: windows are automatic. A pass is removed
+when its question is answered. With `file` (the default), a pass left behind is a
+file in the caller's cache folder, removed by the prompt-cache cleanup timer below.
+With `memory`, the one slot is replaced by the next pass of another caller or
+request, and emptied by `load_model`. A `load_model` always starts a pass over.
+
+**Role.** `load_model` needs the `AdminUpdate` role (controller or whitelisted via
+`assignAdminRole`). `run_decision` and `run_decision_full` follow the access level
+(see [Access control](#access-control)).
+
+```bash
+# The default: one file per caller and scope (several callers)
+icp canister call llama_cpp -e local load_model '(record { args = vec { "--model"; "models/model.gguf"; "--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"; "--decision-pass-store"; "file" } })'
+
+# One slot in the heap (one caller)
+icp canister call llama_cpp -e local load_model '(record { args = vec { "--model"; "models/model.gguf"; "--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"; "--decision-pass-store"; "memory" } })'
+
+# Any other value, or none, is refused before the loaded model is touched:
+# -> (variant { Err = record { status_code = 400 : nat16;
+#                              error = "--decision-pass-store: must be file or memory"; ... } })
+
+# A question whose decision head alone does not fit one message (Laya: over ~390 tokens):
+# -> (variant { Err = variant { Other = "questions.<id>: <n> tokens: its decision head needs about <x> instructions, more than a message has; shorten the state" } })
+```
+
 # Prompt-Cache Cleanup Timer
 
 The canister can self-maintain its prompt-cache directory on a recurring

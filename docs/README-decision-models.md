@@ -231,6 +231,10 @@ Where the hidden state is kept between calls is chosen with a canister option of
 icp canister call llama_cpp load_model '(record { args = vec { "--model"; "models/model.gguf"; "--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"; "--decision-pass-store"; "memory" } })' -e local
 ```
 
+`load_model` needs the `AdminUpdate` role (controller or whitelisted via
+`assignAdminRole`). Any other value, or none, gets status 400 with the error
+`--decision-pass-store: must be file or memory`, before the loaded model is touched.
+
 A request with several questions is still fine: `run_decision_full` answers all of them
 in one call, one step per message (see below).
 
