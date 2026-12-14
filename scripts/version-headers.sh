@@ -36,7 +36,15 @@ cmake_version() {
 ggml_version=$(cmake_version "$FORK_DIR/ggml/CMakeLists.txt" GGML)
 llama_version="$(cmake_version "$FORK_DIR/CMakeLists.txt" LLAMA)-dev"
 
+# ggml-version.h.in also has the parts, for ggml.c's static_assert on the major
+ggml_major=${ggml_version%%.*}
+ggml_minor_patch=${ggml_version#*.}
+ggml_minor=${ggml_minor_patch%%.*}
+ggml_patch=${ggml_minor_patch#*.}
+
 sed -e "s/@GGML_VERSION@/${ggml_version}/" -e "s/@GGML_BUILD_COMMIT@/${commit}/" \
+    -e "s/@GGML_VERSION_MAJOR@/${ggml_major}/" -e "s/@GGML_VERSION_MINOR@/${ggml_minor}/" \
+    -e "s/@GGML_VERSION_PATCH@/${ggml_patch}/" \
     "$FORK_DIR/ggml/src/ggml-version.h.in" > "$FORK_DIR/ggml/src/ggml-version.h"
 sed -e "s/@LLAMA_VERSION@/${llama_version}/" -e "s/@LLAMA_BUILD_COMMIT@/${commit}/" \
     "$FORK_DIR/src/llama-version.h.in" > "$FORK_DIR/src/llama-version.h"

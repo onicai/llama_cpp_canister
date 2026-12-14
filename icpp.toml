@@ -1,4 +1,4 @@
-# llama_cpp_canister build manifest — llama.cpp b11476 (988190680)
+# llama_cpp_canister build manifest — llama.cpp b13298 (4b6414fa9)
 #
 # Strategy (upgrade 0003): wasi-shims/ supply no-op <thread>/<mutex>/<future>/
 # <condition_variable>, and -fexceptions + src/wasi-exception-stubs.cpp let
@@ -43,6 +43,9 @@ cpp_paths = [
     "src/llama_cpp_onicai_fork/src/llama-memory-hybrid-iswa.cpp",
     "src/llama_cpp_onicai_fork/src/llama-memory-recurrent.cpp",
     "src/llama_cpp_onicai_fork/src/llama-mmap.cpp",
+    # llama-moe-cache.cpp: llama-context.cpp and llama-graph.cpp use it; its worker
+    # threads only start when moe_cache_size > 0 (default 0)
+    "src/llama_cpp_onicai_fork/src/llama-moe-cache.cpp",
     "src/llama_cpp_onicai_fork/src/llama-model.cpp",
     "src/llama_cpp_onicai_fork/src/llama-model-loader.cpp",
     "src/llama_cpp_onicai_fork/src/llama-sampler.cpp",

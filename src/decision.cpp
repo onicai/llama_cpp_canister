@@ -356,6 +356,25 @@ struct decision_request {
   std::optional<std::string> scope; // a sub-directory for the caller's files
 };
 
+// True when a JSON value is nested COMMON_RECURSIVE_LIMIT levels or deeper.
+// Upstream's recursive walkers (decision_replace_text, decision_kev_render)
+// throw at that depth (llama.cpp #30242), and a throw traps the canister, so
+// the state is checked once here, before it is walked, without recursing past
+// the limit.
+static bool json_too_deep(const common_json &val, int depth = 0) {
+  if (depth >= COMMON_RECURSIVE_LIMIT) {
+    return true;
+  }
+  if (val.is_array() || val.is_object()) {
+    for (auto it = val.begin(); it != val.end(); ++it) {
+      if (json_too_deep(it.value(), depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Returns an error message, empty when the request is valid.
 std::string parse(const decision_context &d, const decision_request &req,
                   common_json &state,
@@ -367,6 +386,10 @@ std::string parse(const decision_context &d, const decision_request &req,
     }
     if (state.is_null()) {
       return "state: must not be null";
+    }
+    if (json_too_deep(state)) {
+      return "state: JSON is nested more than " +
+             std::to_string(COMMON_RECURSIVE_LIMIT) + " levels deep";
     }
   } else {
     state = common_json(req.state_text);
