@@ -42,8 +42,10 @@ Write a summary in these sections. Leave out a section that does not apply:
 
 ### llama.cpp fork
 
-[if `version_fork.env` changed: the new fork commit, and a link to the upstream llama.cpp
-commits or releases it brings in]
+[if `version_fork.env` changed: the upstream llama.cpp version it moves from and to, as
+both the semantic version and the release tag (e.g. `v0.6.0-47-g988190680` = b11476 ->
+`v1.1.1-321-g4b6414fa9` = b13298), and what it brings in. The workflow adds a table with
+the version, release, commit and fork commit itself.]
 
 ### icpp-pro
 

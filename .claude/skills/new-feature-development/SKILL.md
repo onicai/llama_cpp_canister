@@ -158,11 +158,13 @@ pytest -vv --network local --identity "$ICPP_PRO_TEST_IDENTITY" test/test_qwen2.
 
 ## 10. Commit
 
-Per `CLAUDE.md`: single-line commit message, no `Co-Authored-By` trailer, no
-self-attribution, never `--no-verify`.
+Per `CLAUDE.md`: a single-line subject, then an `Assisted-by: <model name>` trailer
+naming the model that helped, no `Co-Authored-By` trailer, never `--no-verify`. The
+same holds for commits in `src/llama_cpp_onicai_fork` (its `AGENTS.md` asks for the
+trailer too).
 
 ```bash
-git add -A && git commit -m "<concise single-line summary>"
+git add -A && git commit -m "<concise single-line summary>" -m "Assisted-by: <model name>"
 ```
 
 ## 11. Review and open the pull request

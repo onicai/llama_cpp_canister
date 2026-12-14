@@ -116,8 +116,10 @@ upstream llama.cpp's: a summary, then the generated changelog.
    that apply. Put what an app must change under "Behaviour changes for apps".
 3. Show the notes to the user and get their approval before going on. Apply their edits.
 
-The workflow publishes the release body as: these notes, then the output of
-`scripts/make-release-desc.sh`, then the "Reproducible build" section.
+The workflow publishes the release body as: these notes, then a "llama.cpp" table
+(the upstream semantic version, release tag and commit, and the fork commit, all read
+from `version_fork.env`), then the output of `scripts/make-release-desc.sh`, then the
+"Reproducible build" section.
 
 ## 5. Open the release PR and the review PR
 
@@ -128,7 +130,7 @@ Commit it together with the release notes of step 4 on a release branch:
 ```bash
 git checkout -b release/v<NEW_VERSION>
 git add version.txt docs/release-notes/v<NEW_VERSION>.md
-git commit -m "v<NEW_VERSION>"
+git commit -m "v<NEW_VERSION>" -m "Assisted-by: <model name>"
 ```
 
 Before the push, run the local reviews of the README's Contributing section on the branch
