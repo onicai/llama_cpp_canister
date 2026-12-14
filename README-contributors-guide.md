@@ -36,6 +36,7 @@ Take following steps locally:
 
   | upgrade # | llama.cpp sha | llama.cpp release-tag |    date    |
   | --------- | ------------- | --------------------- | ---------- |
+  |    0005   |   4b6414fa9   |         b13298        | Dec 14 '26 |
   |    0004   |   988190680   |         b11476        | Oct  7 '26 |
   |    0003   |    305ba519   |         b10076        | Jul 21 '26 |
   |    0002   |     615212    |         b4532         | Feb  2 '25 |
@@ -347,16 +348,18 @@ end-to-end checks that do catch them:
 #   expect Ok with n_prompt_tokens_cached = 0 (cold start), not a trap
 ```
 
-### 5. The kev LM-head patch lives in the fork's `src/models/qwen35.cpp`
+### 5. The kev LM-head patch lives in the fork's `build_logits()` (`src/llama-graph.cpp`)
 
 A kev decision model (Kev-0.8B) runs in embeddings mode, where every token is an output,
 and it only reads the embeddings. The fork skips the LM head in that case (`ICPP-PATCH`,
-`if (!(model.cls_out && cparams.embeddings))`), which makes each question token ~1/3
-cheaper: 1.42 B instead of 2.15 B instructions. It is a fork commit, so it survives a
-rebase of the `onicai` branch; re-check it when `qwen35.cpp` conflicts:
+`|| model.cls_out` in `llm_graph_context::build_logits()`, where upstream already skips it
+for pooled and dense-output embeddings), which makes each question token ~1/3 cheaper:
+1.42 B instead of 2.15 B instructions. Until upgrade 0005 it was a wrapper in
+`src/models/qwen35.cpp`. It is a fork commit, so it survives a rebase of the `onicai`
+branch; re-check it when `build_logits` conflicts:
 
 ```bash
-grep -n "ICPP-PATCH" src/llama_cpp_onicai_fork/src/models/qwen35.cpp   # expect 4 hits
+grep -n "model.cls_out" src/llama_cpp_onicai_fork/src/llama-graph.cpp   # expect 1 hit, in build_logits
 ```
 
 A lost patch fails the Kev-0.8B QA iteration: its 20-token `team` question then needs
@@ -397,45 +400,50 @@ A lost or broken patch fails `make test-llm-native`: the `test_decision` windows
 check that every split point of a Julia-1 question gives the same probabilities as one
 pass, bit for bit.
 
-## The next upgrade (from b11476)
+## The next upgrade (from b13298)
 
-**Fork commits to carry over.** The `onicai` branch is b11476 plus these commits; as in
-upgrade 0004 (`README-0004-988190680.md`), cherry-pick them onto the new upstream tag:
+**Fork commits to carry over.** The `onicai` branch is b13298 plus these commits; as in
+upgrades 0004 and 0005 (`README-0005-4b6414fa9.md`), cherry-pick them onto the new upstream tag
+in this order. Each commit carries an `Assisted-by:` trailer.
 
-| Commit      | What                                                                                 |
-|-------------|--------------------------------------------------------------------------------------|
-| `20a1e5b38` | WASI shims, getenv/mmap/warmup guards, GGML_VERSION fallbacks                        |
-| `a2f83121a` | cap CPU buffer size on WASI (IC0522)                                                 |
-| `4ac8ad946` | IC0502 freed-threadpool fix                                                          |
-| `a3f40a42b` | note: `state_layout_desc` must stay exhaustive                                       |
-| `d8ae3e2ce` | b11476 fix-ups: generated version headers, jinja `unicode.h` include, IC0522 comment |
-| `f62e2a45b` | skip the LM head of a kev decision model in embeddings mode (item 5 above)           |
-| `702142008` | `llama_set_logits_last`, to restore saved logits after a state load                  |
-| `b30d2fe18` | run ModernBERT encoder layers in windows; the decision head for one type (item 6)    |
-| `56ba255ef` | layer windows on models without a decision head or with dense output layers          |
-| `015364fd3` | clear the layer window output when an encode starts                                  |
+| Commit      | What                                                                                   |
+|-------------|----------------------------------------------------------------------------------------|
+| `ad57c5e92` | WASI shims, getenv/mmap/warmup guards                                                  |
+| `0730fa8b1` | cap CPU buffer size on WASI (IC0522)                                                   |
+| `5b2811e9f` | IC0502 freed-threadpool fix                                                            |
+| `04847055e` | note: `state_layout_desc` must stay exhaustive                                         |
+| `5f803fb78` | b11476 fix-ups: generated version headers, jinja `unicode.h` include, IC0522 comment   |
+| `7775013bf` | skip the LM head of a kev decision model in embeddings mode, in `build_logits` (item 5) |
+| `5d4dcf992` | `llama_set_logits_last`, to restore saved logits after a state load                    |
+| `68a90c951` | run ModernBERT encoder layers in windows; the decision head for one type (item 6)      |
+| `1ede8479d` | layer windows on models without a decision head or with dense output layers            |
+| `60a5ea6a8` | clear the layer window output when an encode starts                                    |
+| `dfb7430d5` | b13298 fix-ups: no `http.h` (cpp-httplib) on WASI, jinja lexer/string `unicode.h`      |
 
 Before porting each one, check whether upstream now provides it (see "Upstream llama.cpp
-first" below), and drop the commit if it does.
+first" below), and drop the commit if it does. Candidates proposed upstream, which drop out if
+they are merged: the threadpool detach fix (`5b2811e9f`), building `common/` on WASI
+(`ad57c5e92`), the kev LM head (`7775013bf`), and evaluating the decision head only for the
+question types of the batch (`llama_set_decision_type` in `68a90c951`).
 
-**Upstream changes after b11476 that touch the canister** (seen on upstream master
-`e3473aa5c`, 2026-12-12; check again at the new tag):
+**Upstream changes after b13298 that touch the canister:** none listed yet; check the files the
+fork commits touch (`git log b13298..<tag> -- <files>`) and the upstream decision server
+(`tools/server/server-decision.cpp`, ported by `src/decision.cpp`).
 
-| Upstream commit                                                                                           | Why it matters here                                                                                                                                                                          |
-|-----------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `6184e92c5` model : use exact GELU for ModernBERT encoders (#30108)                                       | changes Julia-1 and Laya outputs: regenerate the decision references (below)                                                                                                                 |
-| `08dc1cea9` llama : refactor decision model api (#33305)                                                  | the decision API moved to pool spans (`llama_batch_ext_set_pool_span*`, `llama_get_embeddings_pool_span`) and `attn_scope`: re-port `src/decision.cpp` from upstream's `server-decision.cpp` |
-| `866dc60a3` ggml-alloc: reuse view parents in place (#34030)                                              | touches gallocr, where the fork's stale-pointer re-pointing lives (in `4ac8ad946`): re-check that patch and the layer-window re-plan (item 6)                                                |
-| `d293b7dad` llama : return an error instead of aborting when a batch exceeds n_batch or n_ubatch (#30523) | an abort is a trap on the IC: the canister may be able to drop some of its own batch-size checks                                                                                             |
-| `llama_set_embeddings_layer_inp` / `llama_get_embeddings_layer_inp` removed from `llama-ext.h`            | it was the only upstream hidden-state-at-a-layer API; nothing upstream starts a pass at a layer, so item 6 stays a fork patch                                                                |
-| `98709fd82` server: add more decision tests (#32578)                                                      | more reference cases for `test/test_decision.py`                                                                                                                                             |
+**Deprecated upstream, still used here:** `llama_decode`, `llama_encode`, `llama_batch_init` and
+`llama_batch_get_one` (#32306). Move `src/main_.cpp` and `src/decision.cpp` to `llama_process` +
+`llama_batch_ext` the way `tools/completion/completion.cpp` does, before upstream removes them.
+
+**`version_fork.env`** pins the fork commit and, for the release notes, the upstream release
+(`LLAMA_CPP_RELEASE`, `LLAMA_CPP_COMMIT`, `LLAMA_CPP_VERSION`); its header has the commands.
 
 **Regenerate the decision references.** `test/test_decision.py` compares the canister
 with llama-server (CPU, `-dev none`) built from the **same** fork commit (see its module
 docstring). After the upgrade, rebuild llama-server from the new fork commit (Gate 0
 above), POST each model's request to `/v1/systemone`, and replace the `reference` values
-in `MODELS` for Julia-1 and Laya (Kev too if its outputs move). The native windows tests
-need no new values: they compare windows with one pass of the same build.
+in `MODELS` for Julia-1, Laya and Kev. The server keys a score question's levels by index
+(`"0"`, `"1"`, ...); the references key them by the level names in `criteria`. The native
+windows tests need no new values: they compare windows with one pass of the same build.
 
 **Decision checks after the upgrade**, on a local replica: `make test-llm-wasm-prebuilt`
 runs `test/test_decision.py` for Julia-1, Laya and Kev-0.8B, including a question too long

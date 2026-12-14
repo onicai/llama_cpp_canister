@@ -384,11 +384,12 @@ run_decision_full : (DecisionInputRecord) -> (DecisionResult); // the whole requ
   default) to also remove states whose last ingestion is older than its TTL (default
   6 h, `set_cache_cleanup_config`).
 - **Implementation:** `src/decision.cpp` ports the laya and kev paths of upstream
-  `tools/server/server-decision.cpp` (b11476), keeping its function names so future
+  `tools/server/server-decision.cpp` (b13298), keeping its function names so future
   llama.cpp upgrades can diff against it. Every input check returns an error instead of
   throwing (a throw traps the canister). Left out: images and the other decision types.
-  One fork patch (`ICPP-PATCH` in `src/models/qwen35.cpp`): a kev model skips the LM head,
-  which it never reads, which makes each question token ~1/3 cheaper.
+  One fork patch (`ICPP-PATCH` in `llm_graph_context::build_logits`, `src/llama-graph.cpp`):
+  a kev model skips the LM head, which it never reads, which makes each question token ~1/3
+  cheaper.
 - **Logging:** one line per answered question in the canister log, e.g.
   `llama_cpp: run_decision - intent (choice, 87 tokens) -> refund (p=0.98, confidence=0.98)`.
 
