@@ -213,15 +213,26 @@ jobs:
           cp out/llama_cpp.wasm        llama_cpp.wasm
           cp out/llama_cpp.wasm.sha256 llama_cpp.wasm.sha256
 
-      # The body: the notes committed with the version bump, the commits since the
-      # previous release, then how to reproduce and verify the wasm.
+      # The body: the notes committed with the version bump, the llama.cpp version it
+      # is built from, the commits since the previous release, then how to reproduce
+      # and verify the wasm.
       - name: Write release notes
         env:
           TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
+          LLAMA_CPP_URL=https://github.com/ggml-org/llama.cpp
           {
             cat "docs/release-notes/${TAG}.md"
+            echo
+            echo "## llama.cpp"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| **version** | \`${LLAMA_CPP_VERSION}\` |"
+            echo "| **release** | [${LLAMA_CPP_RELEASE}](${LLAMA_CPP_URL}/releases/tag/${LLAMA_CPP_RELEASE}) |"
+            echo "| **commit** | [\`${LLAMA_CPP_COMMIT}\`](${LLAMA_CPP_URL}/commit/${LLAMA_CPP_COMMIT}) |"
+            echo "| **llama_cpp_onicai_fork commit** | [\`${FORK_COMMIT}\`](https://github.com/${FORK_REPO}/commit/${FORK_COMMIT}) |"
             echo
             scripts/make-release-desc.sh "${TAG}"
             echo
