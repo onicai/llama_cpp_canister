@@ -437,11 +437,11 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
   // with ITS --batch-size. A run_update/run_query call does not repeat that
   // flag, so `params.n_batch` here is common_params' 2048 default, not the
   // batch the context actually has. Sizing a decode from params.n_batch is
-  // therefore wrong: llama_decode asserts `n_tokens_all <= cparams.n_batch`
-  // (llama-context.cpp) and a failed GGML_ASSERT does not return an error --
-  // it traps the canister (IC0502 'unreachable'), which also leaves the
-  // caller's prompt-cache file half-written.
-  // Always size batches from the context, which is the value llama_decode
+  // therefore wrong: the decode requires `n_tokens_all <= cparams.n_batch`
+  // (llama-context.cpp). Up to b11476 that was a GGML_ASSERT, which trapped
+  // the canister (IC0502 'unreachable') and left the caller's prompt-cache
+  // file half-written; since b13298 the decode returns -1, and the call fails.
+  // Always size batches from the context, which is the value the decode
   // checks against. Same for n_ubatch, used by the non-causal assert.
   const int n_batch_ctx = (int)llama_n_batch(ctx);
   const int n_ubatch_ctx = (int)llama_n_ubatch(ctx);
@@ -1029,7 +1029,9 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
     int enc_input_size = embd_inp.size();
     llama_token *enc_input_buf = embd_inp.data();
 
-    if (llama_encode(ctx, llama_batch_get_one(enc_input_buf, enc_input_size))) {
+    common_batch enc_batch =
+        common_batch_get_one(ctx, enc_input_buf, enc_input_size);
+    if (llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, enc_batch.get())) {
       LOG_ERR("%s : failed to eval\n", __func__);
       // ICPP-PATCH-START
       icpp_error_msg = std::format("{}: error: failed to eval (-1-)", __func__);
@@ -1180,8 +1182,8 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       for (int i = 0; i < (int)embd.size(); i += n_eval) {
         n_eval = (int)embd.size() - i;
         // ICPP-PATCH: clamp to the CONTEXT's batch (see n_batch_ctx above),
-        // not params.n_batch -- exceeding it trips a GGML_ASSERT in
-        // llama_decode, which traps instead of returning an error.
+        // not params.n_batch -- exceeding it fails the decode (a trap up to
+        // b11476, an error since b13298).
         if (n_eval > n_batch_ctx) {
           n_eval = n_batch_ctx;
         }
@@ -1230,8 +1232,9 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
 
         LOG_DBG("eval: %s\n", string_from(ctx, embd).c_str());
 
+        common_batch batch = common_batch_get_one(ctx, &embd[i], n_eval);
         const uint64_t ins_decode_0 = instruction_counter();
-        if (llama_decode(ctx, llama_batch_get_one(&embd[i], n_eval))) {
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
           LOG_ERR("%s : failed to eval\n", __func__);
           // ICPP-PATCH-START
           icpp_error_msg =

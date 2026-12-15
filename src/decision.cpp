@@ -728,20 +728,13 @@ std::string fill_task_kev(const decision_context &d,
 std::string decode_prefix(llama_context *ctx,
                           const std::vector<llama_token> &tokens, size_t begin,
                           size_t end) {
-  llama_batch batch = llama_batch_init(end - begin, 0, 1);
+  common_batch batch(ctx);
   for (size_t i = begin; i < end; i++) {
-    const size_t b = i - begin;
-    batch.token[b] = tokens[i];
-    batch.pos[b] = i;
-    batch.n_seq_id[b] = 1;
-    batch.seq_id[b][0] = 0;
-    batch.logits[b] = false;
+    batch.add(tokens[i], i, 0, false);
   }
-  batch.n_tokens = end - begin;
-  const int32_t rc = llama_decode(ctx, batch);
-  llama_batch_free(batch);
+  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
   return rc == 0 ? ""
-                 : "llama_decode of the state failed with code " +
+                 : "llama_process of the state failed with code " +
                        std::to_string(rc);
 }
 
@@ -757,21 +750,15 @@ std::string decode(llama_context *ctx, const decision_context &d,
                    const std::vector<llama_token> &tokens, llama_pos pos0,
                    const std::vector<int32_t> &markers, int32_t column,
                    int32_t pointer, std::vector<float> &scores) {
-  llama_batch batch = llama_batch_init(tokens.size(), 0, 1);
+  common_batch batch(ctx);
   for (size_t i = 0; i < tokens.size(); i++) {
-    batch.token[i] = tokens[i];
-    batch.pos[i] = pos0 + i;
-    batch.n_seq_id[i] = 1;
-    batch.seq_id[i][0] = 0;
     // every token is an output: llama.cpp requires that for an embeddings
     // context anyway (it overrides a partial selection, with a warning)
-    batch.logits[i] = true;
+    batch.add(tokens[i], pos0 + i, 0, true);
   }
-  batch.n_tokens = tokens.size();
-  const int32_t rc = llama_decode(ctx, batch);
-  llama_batch_free(batch);
+  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
   if (rc != 0) {
-    return "llama_decode failed with code " + std::to_string(rc);
+    return "llama_process failed with code " + std::to_string(rc);
   }
   return read_scores(ctx, d, markers, column, pointer, scores);
 }
@@ -1308,20 +1295,18 @@ std::string run_window(llama_context *ctx, const decision_context &d,
                        bool with_head, std::vector<float> &hidden,
                        std::vector<float> &scores) {
   const int32_t n = t.tokens.size();
-  llama_batch batch = llama_batch_init(n, start == 0 ? 0 : d.n_embd, 1);
+  // every entry is an output, see decode. From the tokens (start 0), or from
+  // the rows of `hidden`, n_embd floats each.
+  common_batch batch(ctx);
   for (int32_t i = 0; i < n; i++) {
+    const llama_pos pos = i;
     if (start == 0) {
-      batch.token[i] = t.tokens[i];
+      batch.add(t.tokens[i], pos, 0, true);
+    } else {
+      batch.add_embd({hidden.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)},
+                     &pos, 0, true);
     }
-    batch.pos[i] = i;
-    batch.n_seq_id[i] = 1;
-    batch.seq_id[i][0] = 0;
-    batch.logits[i] = true; // see decode
   }
-  if (start > 0) {
-    std::memcpy(batch.embd, hidden.data(), hidden.size() * sizeof(float));
-  }
-  batch.n_tokens = n;
   // set for every pass: the context keeps them, and only a laya model has
   // them. Another window or type re-plans the compute buffer, the same one does
   // not. The head runs only for the type of this question: the one column of
@@ -1330,10 +1315,9 @@ std::string run_window(llama_context *ctx, const decision_context &d,
   if (with_head) {
     llama_set_decision_type(ctx, t.q->type);
   }
-  const int32_t rc = llama_decode(ctx, batch);
-  llama_batch_free(batch);
+  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
   if (rc != 0) {
-    return "llama_decode failed with code " + std::to_string(rc);
+    return "llama_process failed with code " + std::to_string(rc);
   }
   if (with_head) {
     return read_scores(ctx, d, t.markers, t.q->type, -1, scores);
@@ -1355,23 +1339,20 @@ const int32_t LAYA_HEAD_PROBE_TOKENS = 32;
 std::string probe_head(llama_context *ctx, decision_context &d, int32_t n,
                        decision_question_type type) {
   const int32_t m = std::min(n, LAYA_HEAD_PROBE_TOKENS);
-  llama_batch batch = llama_batch_init(m, d.n_embd, 1);
+  const std::vector<float> zeros(size_t(m) * d.n_embd, 0.0f);
+  common_batch batch(ctx);
   for (int32_t i = 0; i < m; i++) {
-    batch.pos[i] = i;
-    batch.n_seq_id[i] = 1;
-    batch.seq_id[i][0] = 0;
-    batch.logits[i] = true;
+    const llama_pos pos = i;
+    batch.add_embd({zeros.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)},
+                   &pos, 0, true);
   }
-  std::memset(batch.embd, 0, size_t(m) * d.n_embd * sizeof(float));
-  batch.n_tokens = m;
   llama_set_layer_window(ctx, d.n_layer_enc, -1);
   llama_set_decision_type(ctx, type);
   const uint64_t i0 = instruction_counter();
-  const int32_t rc = llama_decode(ctx, batch);
+  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
   const uint64_t i1 = instruction_counter();
-  llama_batch_free(batch);
   if (rc != 0) {
-    return "llama_decode of the head probe failed with code " +
+    return "llama_process of the head probe failed with code " +
            std::to_string(rc);
   }
   d.cost.measured(m, 0, true, double(i1 - i0));

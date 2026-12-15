@@ -89,23 +89,17 @@ classify_result classify_one(const std::string &text) {
   }
 
   llama_memory_clear(llama_get_memory(ctx), true);
-  llama_batch batch = llama_batch_init(tokens.size(), 0, 1);
+  common_batch batch(ctx);
   for (size_t i = 0; i < tokens.size(); i++) {
-    batch.token[i] = tokens[i];
-    batch.pos[i] = i;
-    batch.n_seq_id[i] = 1;
-    batch.seq_id[i][0] = 0;
     // every token is an output: llama.cpp requires that for an embeddings
     // context
-    batch.logits[i] = true;
+    batch.add(tokens[i], i, 0, true);
   }
-  batch.n_tokens = tokens.size();
   const uint64_t i0 = instruction_counter();
-  const int32_t rc = llama_decode(ctx, batch);
+  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
   const uint64_t i1 = instruction_counter();
-  llama_batch_free(batch);
   if (rc != 0) {
-    r.error = "llama_decode failed with code " + std::to_string(rc);
+    r.error = "llama_process failed with code " + std::to_string(rc);
     return r;
   }
 
