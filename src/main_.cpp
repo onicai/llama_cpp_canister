@@ -30,6 +30,7 @@
 #include "sampling.h"
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -65,6 +66,39 @@ static llama_context **g_ctx = nullptr;
 llama_model **g_model = nullptr;
 static common_sampler **g_smpl = nullptr;
 static common_params *g_params = nullptr;
+
+// ICPP-PATCH-START
+// The checks of common_sampler_init (common/sampling.cpp) that throw, for the
+// arguments that reach it: the parser already rejects non-finite penalties and
+// --ignore-eos with a grammar. A malformed grammar still traps, because the
+// grammar parser itself throws. Returns upstream's message, or "" when the
+// arguments are fine.
+static std::string sampling_args_error(const llama_model *model,
+                                       const common_params_sampling &sparams) {
+  const std::string &grammar = common_grammar_value(sparams.grammar);
+  if (grammar.empty()) return "";
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  for (const auto &b : sparams.logit_bias) {
+    if (b.bias == -INFINITY && llama_vocab_is_eog(vocab, b.token)) {
+      return "EOG tokens cannot be banned when a grammar is set";
+    }
+  }
+#ifndef LLAMA_USE_LLGUIDANCE
+  if (grammar.compare(0, 11, "%llguidance") == 0) {
+    return "failed to parse grammar: llguidance is not enabled";
+  }
+#endif
+  // A grammar that parses but is rejected, e.g. for left recursion: the init
+  // returns null and common_sampler_init throws "failed to parse grammar".
+  if (!sparams.grammar_lazy) {
+    llama_sampler *g =
+        llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+    if (!g) return "failed to parse grammar";
+    llama_sampler_free(g);
+  }
+  return "";
+}
+// ICPP-PATCH-END
 static std::vector<llama_token> *g_input_tokens = nullptr;
 static std::ostringstream *g_output_ss = nullptr;
 static std::vector<llama_token> *g_output_tokens = nullptr;
@@ -338,7 +372,19 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       llama_numa_init(params.numa);
       g_backend_initialized = true;
     }
+    // ICPP-PATCH-START
+    // common_init_from_params also builds samplers from params.sampling, and
+    // common_sampler_init throws on a rejected grammar, which traps. The
+    // canister does not use those samplers (it creates its own for each call,
+    // after sampling_args_error has checked the arguments), except with
+    // --backend-sampling, where the context keeps them. So load without the
+    // grammar, and put it back for the check.
+    common_grammar grammar_at_load;
+    const bool hold_grammar = !params.sampling.backend_sampling;
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
     g_llama_init = common_init_from_params(params);
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
+    // ICPP-PATCH-END
 
     if (!g_llama_init) {
       LOG_ERR("%s: error: common_init_from_params returned null\n", __func__);
@@ -896,6 +942,20 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       }
     }
   }
+
+  // ICPP-PATCH-START
+  // common_sampler_init throws on these sampling arguments, and a throw traps
+  // the canister: src/wasi-exception-stubs.cpp turns it into a trap, since the
+  // canister cannot use Wasm exceptions (a local replica rejects them,
+  // README-0005). Check them first and return an Err with upstream's message.
+  {
+    const std::string err = sampling_args_error(model, sparams);
+    if (!err.empty()) {
+      icpp_error_msg = err;
+      return 1;
+    }
+  }
+  // ICPP-PATCH-END
 
   // ICPP-PATCH: upstream now takes the sampler from common_init_result, but
   //             that one is owned by the persisted g_llama_init. We create &

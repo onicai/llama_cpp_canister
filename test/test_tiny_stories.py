@@ -15,6 +15,7 @@ To run it against a deployment to the IC, just replace `local` with `production`
 """
 # pylint: disable=missing-function-docstring, unused-import, wildcard-import, unused-wildcard-import, line-too-long
 
+import re
 from pathlib import Path
 from typing import Dict
 import pytest
@@ -482,6 +483,117 @@ def test__run_query(network: str) -> None:
         network=network,
     )
     assert "(variant { Ok" in response
+
+# Sampling arguments that common_sampler_init throws on. In the canister a throw
+# traps (a local replica rejects Wasm exceptions, README-0005), so it checks them
+# first and returns an Err with upstream's message. Only the wasm can show this:
+# natively the throw would be caught.
+GRAMMAR_ERRORS = [
+    (["--grammar", 'root ::= root \\"a\\"'], "failed to parse grammar"),
+    (
+        ["--grammar", 'root ::= \\"a\\"', "-l", "2-inf"],
+        "EOG tokens cannot be banned when a grammar is set",
+    ),
+    (
+        ["--grammar", "%llguidance {}"],
+        "failed to parse grammar: llguidance is not enabled",
+    ),
+    (
+        ["-j", '{\\"type\\":\\"string\\"}', "-l", "2-inf"],
+        "EOG tokens cannot be banned when a grammar is set",
+    ),
+]
+
+
+def run_update_with(network: str, extra_args: list, new_chat: bool = True) -> str:
+    if new_chat:
+        call_canister_api(
+            icp_yaml_path=ICP_YAML_PATH,
+            canister_name=CANISTER_NAME,
+            canister_method="new_chat",
+            canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
+            network=network,
+        )
+    args = ["--prompt-cache", "grammar.cache", *extra_args, "-p", "Hi", "-n", "8"]
+    candid_args = "; ".join(f'"{a}"' for a in args)
+    return call_canister_api(
+        icp_yaml_path=ICP_YAML_PATH,
+        canister_name=CANISTER_NAME,
+        canister_method="run_update",
+        canister_argument=f"(record {{ args = vec {{{candid_args}}} }})",
+        network=network,
+    )
+
+
+@pytest.mark.parametrize("extra_args, message", GRAMMAR_ERRORS)
+def test__sampling_args_err(network: str, extra_args: list, message: str) -> None:
+    response = run_update_with(network, extra_args)
+    assert "(variant { Err" in response, response
+    assert f'error = "{message}"' in response, response
+
+
+def test__valid_grammar(network: str) -> None:
+    response = run_update_with(
+        network, ["--grammar", 'root ::= \\"Once upon a time\\"', "--temp", "0"]
+    )
+    assert "(variant { Ok" in response, response
+    # max_tokens of this suite stops the call early: a non-empty prefix of the
+    # grammar's string shows that the grammar was applied.
+    output = re.search(r'output = "([^"]*)"', response).group(1)
+    assert output and "Once upon a time".startswith(output), response
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["-l", "2-inf"],  # an EOG ban without a grammar
+        ["-j", '{\\"type\\":\\"string\\"}', "--temp", "0"],  # a JSON schema
+    ],
+)
+def test__sampling_args_ok(network: str, extra_args: list) -> None:
+    response = run_update_with(network, extra_args)
+    assert "(variant { Ok" in response, response
+
+
+def test__run_update_after_sampling_args_err(network: str) -> None:
+    response = run_update_with(network, ["--grammar", 'root ::= root \\"a\\"'])
+    assert "(variant { Err" in response, response
+    # the same chat goes on: the Err left nothing behind
+    response = run_update_with(network, [], new_chat=False)
+    assert "(variant { Ok" in response, response
+
+
+def test__sampling_args_err_with_model(network: str) -> None:
+    # --model in the same call: this call loads the model, and the load must not
+    # trap on the grammar either. The model stays loaded afterwards.
+    response = run_update_with(
+        network, ["--model", "models/tiny.gguf", "--grammar", 'root ::= root \\"a\\"']
+    )
+    assert "(variant { Err" in response, response
+    assert 'error = "failed to parse grammar"' in response, response
+    response = run_update_with(network, [])
+    assert "(variant { Ok" in response, response
+
+
+def test__malformed_grammar_still_traps(network: str) -> None:
+    # The grammar parser itself throws, so the canister cannot check first:
+    # the call traps with upstream's message (README-contributors-guide.md, bug
+    # class 1). An Err here means the limitation is gone: update the docs.
+    response = run_update_with(network, ["--grammar", 'root ::= \\"a'])
+    assert "UNCAUGHT C++ EXCEPTION" in response, response
+    assert "unexpected end of input" in response, response
+
+
+def test__remove_grammar_cache(network: str) -> None:
+    response = call_canister_api(
+        icp_yaml_path=ICP_YAML_PATH,
+        canister_name=CANISTER_NAME,
+        canister_method="remove_prompt_cache",
+        canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
+        network=network,
+    )
+    assert "(variant { Ok" in response
+
 
 def test__remove_prompt_cache(network: str) -> None:
     response = call_canister_api(
