@@ -723,6 +723,16 @@ std::string fill_task_kev(const decision_context &d,
   return "";
 }
 
+// llama_process for a decode, with the error llama_decode returned for a batch
+// over the context's n_batch: common_batch aborts (a trap) on one, see
+// README-contributors-guide.md, "The next upgrade".
+int32_t decode_batch(llama_context *ctx, common_batch &batch) {
+  if (batch.size() > (int32_t)llama_n_batch(ctx)) {
+    return -1;
+  }
+  return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+}
+
 // Decodes tokens[begin, end) at positions pos0 + i without outputs: the state
 // prefix of kev, which only has to reach the memory. Returns an error message.
 std::string decode_prefix(llama_context *ctx,
@@ -732,7 +742,7 @@ std::string decode_prefix(llama_context *ctx,
   for (size_t i = begin; i < end; i++) {
     batch.add(tokens[i], i, 0, false);
   }
-  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+  const int32_t rc = decode_batch(ctx, batch);
   return rc == 0 ? ""
                  : "llama_process of the state failed with code " +
                        std::to_string(rc);
@@ -756,7 +766,7 @@ std::string decode(llama_context *ctx, const decision_context &d,
     // context anyway (it overrides a partial selection, with a warning)
     batch.add(tokens[i], pos0 + i, 0, true);
   }
-  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+  const int32_t rc = decode_batch(ctx, batch);
   if (rc != 0) {
     return "llama_process failed with code " + std::to_string(rc);
   }
@@ -1317,7 +1327,7 @@ std::string run_window(llama_context *ctx, const decision_context &d,
   if (with_head) {
     llama_set_decision_type(ctx, t.q->type);
   }
-  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+  const int32_t rc = decode_batch(ctx, batch);
   if (rc != 0) {
     return "llama_process failed with code " + std::to_string(rc);
   }
@@ -1351,7 +1361,7 @@ std::string probe_head(llama_context *ctx, decision_context &d, int32_t n,
   llama_set_layer_window(ctx, d.n_layer_enc, -1);
   llama_set_decision_type(ctx, type);
   const uint64_t i0 = instruction_counter();
-  const int32_t rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+  const int32_t rc = decode_batch(ctx, batch);
   const uint64_t i1 = instruction_counter();
   if (rc != 0) {
     return "llama_process of the head probe failed with code " +
