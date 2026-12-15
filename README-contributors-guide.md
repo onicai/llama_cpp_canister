@@ -420,6 +420,15 @@ in this order. Each commit carries an `Assisted-by:` trailer.
 | `60a5ea6a8` | clear the layer window output when an encode starts                                    |
 | `dfb7430d5` | b13298 fix-ups: no `http.h` (cpp-httplib) on WASI, jinja lexer/string `unicode.h`      |
 
+The `dfb7430d5` fix-ups survived when these greps hit. Without them, `icpp build-wasm` fails
+(`net/if.h` not found, through cpp-httplib) and `make test-llm-native` does not compile
+(`common_unicode_cpt_to_utf8` undeclared in the jinja lexer):
+
+```bash
+grep -n -A1 '#ifndef __wasi__' src/llama_cpp_onicai_fork/common/arg.cpp   # expect 2 guards, the first around #include "http.h"
+grep -n '"../unicode.h"' src/llama_cpp_onicai_fork/common/jinja/{lexer,string}.cpp   # expect 2 hits
+```
+
 Before porting each one, check whether upstream now provides it (see "Upstream llama.cpp
 first" below), and drop the commit if it does. Candidates proposed upstream, which drop out if
 they are merged: the threadpool detach fix (`5b2811e9f`), building `common/` on WASI
