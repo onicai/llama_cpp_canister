@@ -92,6 +92,30 @@ layer-window patch.
 - Clean `.canister_cache` between repeated native runs — leftover files make
   filesystem-touching tests (e.g. cache_cleanup) non-deterministic.
 
+### Test completeness review (always)
+
+Before the PR is opened, review whether the tests cover the change, independently of the
+tests you just wrote: a reviewer (a fresh agent, given the diff and the test files, not your
+conclusions) lists every behaviour the change adds or alters and, for each, the test that
+exercises it (`file:function`) or NONE. In the canister, look in particular at:
+
+- every input that can reach a `throw` or an abort: a throw traps here, even when upstream
+  catches it (guide class 1); an `Err` an app depends on needs a test that asserts it;
+- what must survive an upgrade (files, caches, settings, roles) and the cost of a call
+  against the instruction limit;
+- each error message a user can get, with the exact text.
+
+Add the missing tests, or list in the PR why one is not needed. The review's table goes
+into the PR description.
+
+## Only write what was verified
+
+PR descriptions, docs, release notes, commit messages and code comments state only what was
+checked: a test, a measurement, a grep or the source read. When something was not checked,
+leave it out or say so ("not measured", "not verified", "likely, because ..."). Do not
+generalise one measurement ("cheaper") past the workload it covered, and do not give a cause
+for a result unless an experiment isolated it.
+
 ## 6. Document
 
 Add a README section explaining what the feature does, its operator-driven

@@ -260,6 +260,9 @@ def test__max_tokens_above_loaded_batch_does_not_trap(network: str) -> None:
     `cparams.n_batch` (LOAD_BATCH). The clamp was dead code, so any
     max_tokens_update above the loaded batch tripped
     `GGML_ASSERT(n_tokens_all <= cparams.n_batch)` -> IC0502 'unreachable'.
+    Since llama.cpp b13298 (d293b7dad) llama_decode returns -1 there instead of
+    asserting, so a lost fix gives an Err, not a trap: the Ok asserted below
+    still catches it.
 
     Decode is now chunked at llama_n_batch(ctx), so this is either a normal Ok
     or — if the model/host is slow enough — a clean IC0522 instruction-limit

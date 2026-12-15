@@ -106,6 +106,33 @@ do NOT skip to an icp deploy:
 
 4. **Mainnet** — throughput / behavior under the real 40B instruction cap.
 
+### Test completeness review (every upgrade)
+
+The gates show that the existing tests pass. They do not show that the tests cover what the
+upgrade changed. Before the upgrade PR is merged, a reviewer (a fresh agent, given the
+diffs and the test files, not your conclusions) lists every canister-visible change:
+
+- the canister diff;
+- the fork patches as re-applied;
+- the upstream changes on the code paths the canister calls.
+
+That includes new `throw` and abort sites (class 1 below), changed `common_params` defaults
+(class 2), the state and session format, sampling, chat templates and tokenizer, and the cost
+per call. For each change, the review names the test that exercises it (`file:function`), or
+says NONE. Add the missing tests, or note in `README-<NNNN>-<sha>.md` why a test is not
+needed.
+
+### Only write what was verified
+
+`README-<NNNN>-<sha>.md`, this guide, PR descriptions and release notes state only what was
+checked: a test, a measurement, a grep or the source read. Anything else is marked "not
+verified", or left out:
+
+- **Measurements:** a measurement covers its workload only. "A Qwen2.5 q8_0 Judge call is
+  7.3% cheaper" says nothing about Julia-1 or Qwen3.
+- **Causes:** a cause is named only when an experiment isolated it. In upgrade 0005, a shift
+  in outputs was first blamed on new wasm kernels that were not even in the build.
+
 **Interpretation rule that saves the most time:** if `scripts/wasm_harness.py` says the binary
 is clean but the IC traps, suspect the DEPLOY PIPELINE (stale `.icp/cache` cache, wrong `--wasm`),
 not the binary. In b10076, a multi-hour "install trap" chase was ultimately the deploy pipeline installing a
@@ -336,17 +363,11 @@ grep -n "prompt_cache_discard_if_stale\|prompt_cache_write_format_stamp" \
 grep -n "params\.n_batch" src/main_.cpp | grep -v "//"   # expect NO output
 ```
 
-⚠️ **Neither fix has an automated regression test yet**, so these greps are currently the only
-guard — a lost patch will not fail `make all-tests`, it will trap on the replica. Two cheap
-end-to-end checks that do catch them:
-
-```bash
-# item 2/3: max_tokens ABOVE the loaded --batch-size must give a clean IC0522, never a trap
-#   load with --batch-size 8, set_max_tokens update=40, then run_update with a prompt
-# item 5: a prompt cache from another model must self-heal, not trap
-#   load model A -> new_chat + run_update -> load model B -> run_update on the SAME cache
-#   expect Ok with n_prompt_tokens_cached = 0 (cold start), not a trap
-```
+`test/test_upgrade_regressions.py` (in `make test-llm-wasm`) checks both end to end:
+`test__max_tokens_above_loaded_batch_does_not_trap` (items 1-3: `max_tokens` above the loaded
+`--batch-size` gives Ok or a clean IC0522, never a trap) and
+`test__unreadable_prompt_cache_self_heals` / `test__discarded_prompt_cache_is_restamped`
+(item 5). The greps above find a lost patch before the replica does.
 
 ### 5. The kev LM-head patch lives in the fork's `build_logits()` (`src/llama-graph.cpp`)
 
