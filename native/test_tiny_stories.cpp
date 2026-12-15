@@ -340,6 +340,39 @@ void test_tiny_stories(MockIC &mockIC) {
         "4449444c026c01dd9ad28304016d710100080e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865092d2d6772616d6d61720e256c6c67756964616e6365207b7d022d70024869022d6e0138",
         "failed to parse grammar: llguidance is not enabled");
 
+    // -j '{"type":"string"}' -l 2-inf: a JSON schema is a grammar too
+    expect_run_err(
+        "EOG banned with a JSON schema",
+        "4449444c026c01dd9ad28304016d7101000a0e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865022d6a117b2274797065223a22737472696e67227d022d6c05322d696e66022d70024869022d6e0138",
+        "EOG tokens cannot be banned when a grammar is set");
+
+    // Arguments the checks must let through: no Err message in the reply
+    auto expect_run_no_err = [&](const std::string &name,
+                                 const std::string &in) {
+      mockIC.run_test(std::string(__func__) + ": sampling args - new_chat " +
+                          name,
+                      new_chat, new_chat_in, "", silent_on_trap, my_principal);
+      std::string out;
+      mockIC.run_test(std::string(__func__) + ": sampling args - " + name,
+                      run_update, in, "", silent_on_trap, my_principal, &out);
+      for (const std::string message :
+           {"failed to parse grammar", "EOG tokens cannot be banned"}) {
+        if (out.find(to_hex(message)) != std::string::npos) {
+          std::cout << "FAIL - test_tiny_stories: sampling args - " << name
+                    << ": unexpected Err '" << message << "'" << std::endl;
+          std::exit(1);
+        }
+      }
+    };
+    // -l 2-inf without a grammar
+    expect_run_no_err(
+        "EOG banned without a grammar",
+        "4449444c026c01dd9ad28304016d710100080e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865022d6c05322d696e66022d70024869022d6e0138");
+    // -j '{"type":"string"}' --temp 0
+    expect_run_no_err(
+        "valid JSON schema",
+        "4449444c026c01dd9ad28304016d7101000a0e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865022d6a117b2274797065223a22737472696e67227d062d2d74656d700130022d70024869022d6e0138");
+
     // A valid grammar still generates: --grammar 'root ::= "Once upon a time"'
     mockIC.run_test(std::string(__func__) + ": sampling args - new_chat valid",
                     new_chat, new_chat_in, "", silent_on_trap, my_principal);

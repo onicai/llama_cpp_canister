@@ -498,17 +498,22 @@ GRAMMAR_ERRORS = [
         ["--grammar", "%llguidance {}"],
         "failed to parse grammar: llguidance is not enabled",
     ),
+    (
+        ["-j", '{\\"type\\":\\"string\\"}', "-l", "2-inf"],
+        "EOG tokens cannot be banned when a grammar is set",
+    ),
 ]
 
 
-def run_update_with(network: str, extra_args: list) -> str:
-    call_canister_api(
-        icp_yaml_path=ICP_YAML_PATH,
-        canister_name=CANISTER_NAME,
-        canister_method="new_chat",
-        canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
-        network=network,
-    )
+def run_update_with(network: str, extra_args: list, new_chat: bool = True) -> str:
+    if new_chat:
+        call_canister_api(
+            icp_yaml_path=ICP_YAML_PATH,
+            canister_name=CANISTER_NAME,
+            canister_method="new_chat",
+            canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
+            network=network,
+        )
     args = ["--prompt-cache", "grammar.cache", *extra_args, "-p", "Hi", "-n", "8"]
     candid_args = "; ".join(f'"{a}"' for a in args)
     return call_canister_api(
@@ -536,6 +541,35 @@ def test__valid_grammar(network: str) -> None:
     # grammar's string shows that the grammar was applied.
     output = re.search(r'output = "([^"]*)"', response).group(1)
     assert output and "Once upon a time".startswith(output), response
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["-l", "2-inf"],  # an EOG ban without a grammar
+        ["-j", '{\\"type\\":\\"string\\"}', "--temp", "0"],  # a JSON schema
+    ],
+)
+def test__sampling_args_ok(network: str, extra_args: list) -> None:
+    response = run_update_with(network, extra_args)
+    assert "(variant { Ok" in response, response
+
+
+def test__run_update_after_sampling_args_err(network: str) -> None:
+    response = run_update_with(network, ["--grammar", 'root ::= root \\"a\\"'])
+    assert "(variant { Err" in response, response
+    # the same chat goes on: the Err left nothing behind
+    response = run_update_with(network, [], new_chat=False)
+    assert "(variant { Ok" in response, response
+
+
+def test__malformed_grammar_still_traps(network: str) -> None:
+    # The grammar parser itself throws, so the canister cannot check first:
+    # the call traps with upstream's message (README-contributors-guide.md, bug
+    # class 1). An Err here means the limitation is gone: update the docs.
+    response = run_update_with(network, ["--grammar", 'root ::= \\"a'])
+    assert "UNCAUGHT C++ EXCEPTION" in response, response
+    assert "unexpected end of input" in response, response
 
 
 def test__remove_grammar_cache(network: str) -> None:
