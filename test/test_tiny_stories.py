@@ -15,6 +15,7 @@ To run it against a deployment to the IC, just replace `local` with `production`
 """
 # pylint: disable=missing-function-docstring, unused-import, wildcard-import, unused-wildcard-import, line-too-long
 
+import re
 from pathlib import Path
 from typing import Dict
 import pytest
@@ -482,6 +483,71 @@ def test__run_query(network: str) -> None:
         network=network,
     )
     assert "(variant { Ok" in response
+
+# Sampling arguments that common_sampler_init throws on. On the IC a throw traps
+# (the IC rejects Wasm exceptions, README-0005), so the canister checks them
+# first and returns an Err with upstream's message. Only the wasm can show this:
+# natively the throw would be caught.
+GRAMMAR_ERRORS = [
+    (["--grammar", 'root ::= root \\"a\\"'], "failed to parse grammar"),
+    (
+        ["--grammar", 'root ::= \\"a\\"', "-l", "2-inf"],
+        "EOG tokens cannot be banned when a grammar is set",
+    ),
+    (
+        ["--grammar", "%llguidance {}"],
+        "failed to parse grammar: llguidance is not enabled",
+    ),
+]
+
+
+def run_update_with(network: str, extra_args: list) -> str:
+    call_canister_api(
+        icp_yaml_path=ICP_YAML_PATH,
+        canister_name=CANISTER_NAME,
+        canister_method="new_chat",
+        canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
+        network=network,
+    )
+    args = ["--prompt-cache", "grammar.cache", *extra_args, "-p", "Hi", "-n", "8"]
+    candid_args = "; ".join(f'"{a}"' for a in args)
+    return call_canister_api(
+        icp_yaml_path=ICP_YAML_PATH,
+        canister_name=CANISTER_NAME,
+        canister_method="run_update",
+        canister_argument=f"(record {{ args = vec {{{candid_args}}} }})",
+        network=network,
+    )
+
+
+@pytest.mark.parametrize("extra_args, message", GRAMMAR_ERRORS)
+def test__sampling_args_err(network: str, extra_args: list, message: str) -> None:
+    response = run_update_with(network, extra_args)
+    assert "(variant { Err" in response, response
+    assert f'error = "{message}"' in response, response
+
+
+def test__valid_grammar(network: str) -> None:
+    response = run_update_with(
+        network, ["--grammar", 'root ::= \\"Once upon a time\\"', "--temp", "0"]
+    )
+    assert "(variant { Ok" in response, response
+    # max_tokens of this suite stops the call early: a non-empty prefix of the
+    # grammar's string shows that the grammar was applied.
+    output = re.search(r'output = "([^"]*)"', response).group(1)
+    assert output and "Once upon a time".startswith(output), response
+
+
+def test__remove_grammar_cache(network: str) -> None:
+    response = call_canister_api(
+        icp_yaml_path=ICP_YAML_PATH,
+        canister_name=CANISTER_NAME,
+        canister_method="remove_prompt_cache",
+        canister_argument='(record { args = vec {"--prompt-cache"; "grammar.cache"} })',
+        network=network,
+    )
+    assert "(variant { Ok" in response
+
 
 def test__remove_prompt_cache(network: str) -> None:
     response = call_canister_api(
