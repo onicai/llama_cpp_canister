@@ -933,9 +933,9 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
 
   // ICPP-PATCH-START
   // common_sampler_init throws on these sampling arguments, and a throw traps
-  // the canister: the IC rejects Wasm exceptions (README-0005), so
-  // src/wasi-exception-stubs.cpp turns it into a trap. Check them first and
-  // return an Err with upstream's message.
+  // the canister: src/wasi-exception-stubs.cpp turns it into a trap, since the
+  // canister cannot use Wasm exceptions (a local replica rejects them,
+  // README-0005). Check them first and return an Err with upstream's message.
   {
     const std::string err = sampling_args_error(model, sparams);
     if (!err.empty()) {

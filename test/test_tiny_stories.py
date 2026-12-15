@@ -484,8 +484,8 @@ def test__run_query(network: str) -> None:
     )
     assert "(variant { Ok" in response
 
-# Sampling arguments that common_sampler_init throws on. On the IC a throw traps
-# (the IC rejects Wasm exceptions, README-0005), so the canister checks them
+# Sampling arguments that common_sampler_init throws on. In the canister a throw
+# traps (a local replica rejects Wasm exceptions, README-0005), so it checks them
 # first and returns an Err with upstream's message. Only the wasm can show this:
 # natively the throw would be caught.
 GRAMMAR_ERRORS = [
