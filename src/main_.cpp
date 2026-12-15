@@ -1029,6 +1029,14 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
     int enc_input_size = embd_inp.size();
     llama_token *enc_input_buf = embd_inp.data();
 
+    // ICPP-PATCH: common_batch aborts (a trap) on more tokens than the
+    //             context's n_batch, where llama_encode returned an error.
+    //             Keep the error: the encoder input is not split in batches.
+    if (enc_input_size > n_batch_ctx) {
+      LOG_ERR("%s : failed to eval\n", __func__);
+      icpp_error_msg = std::format("{}: error: failed to eval (-1-)", __func__);
+      return 1;
+    }
     common_batch enc_batch =
         common_batch_get_one(ctx, enc_input_buf, enc_input_size);
     if (llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, enc_batch.get())) {

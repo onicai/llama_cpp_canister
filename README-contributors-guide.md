@@ -460,9 +460,14 @@ question types of the batch (`llama_set_decision_type` in `68a90c951`).
 fork commits touch (`git log b13298..<tag> -- <files>`) and the upstream decision server
 (`tools/server/server-decision.cpp`, ported by `src/decision.cpp`).
 
-**Deprecated upstream, still used here:** `llama_decode`, `llama_encode`, `llama_batch_init` and
-`llama_batch_get_one` (#32306). Move `src/main_.cpp` and `src/decision.cpp` to `llama_process` +
-`llama_batch_ext` the way `tools/completion/completion.cpp` does, before upstream removes them.
+**Batches since v0.25.0rc2:** the canister builds batches with `common_batch` and calls
+`llama_process`, as `tools/completion/completion.cpp` does. The deprecated `llama_decode`,
+`llama_encode` and `llama_batch_*` (#32306) are no longer used. Two differences from the old
+path to keep in mind:
+- `common_batch` aborts (a trap) on more tokens than the context's `n_batch`, where
+  `llama_decode` returned an error. Every caller must clamp or check first, as the decode loop
+  and the encoder input in `main_.cpp` do.
+- `llama_process` logs nothing on an error return, unlike the `llama_decode` wrapper.
 
 **`version_fork.env`** pins the fork commit and, for the release notes, the upstream release
 (`LLAMA_CPP_RELEASE`, `LLAMA_CPP_COMMIT`, `LLAMA_CPP_VERSION`); its header has the commands.

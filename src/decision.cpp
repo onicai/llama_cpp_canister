@@ -1297,14 +1297,16 @@ std::string run_window(llama_context *ctx, const decision_context &d,
   const int32_t n = t.tokens.size();
   // every entry is an output, see decode. From the tokens (start 0), or from
   // the rows of `hidden`, n_embd floats each.
+  // An embedding entry takes one position per M-RoPE section (common_batch
+  // reads n_pos of them): all i, as for a text token.
   common_batch batch(ctx);
   for (int32_t i = 0; i < n; i++) {
-    const llama_pos pos = i;
     if (start == 0) {
-      batch.add(t.tokens[i], pos, 0, true);
+      batch.add(t.tokens[i], i, 0, true);
     } else {
+      const llama_pos pos[GGML_MROPE_SECTIONS] = {i, i, i, i};
       batch.add_embd({hidden.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)},
-                     &pos, 0, true);
+                     pos, 0, true);
     }
   }
   // set for every pass: the context keeps them, and only a laya model has
@@ -1342,9 +1344,9 @@ std::string probe_head(llama_context *ctx, decision_context &d, int32_t n,
   const std::vector<float> zeros(size_t(m) * d.n_embd, 0.0f);
   common_batch batch(ctx);
   for (int32_t i = 0; i < m; i++) {
-    const llama_pos pos = i;
+    const llama_pos pos[GGML_MROPE_SECTIONS] = {i, i, i, i}; // see run_window
     batch.add_embd({zeros.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)},
-                   &pos, 0, true);
+                   pos, 0, true);
   }
   llama_set_layer_window(ctx, d.n_layer_enc, -1);
   llama_set_decision_type(ctx, type);
