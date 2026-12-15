@@ -1315,8 +1315,9 @@ std::string run_window(llama_context *ctx, const decision_context &d,
       batch.add(t.tokens[i], i, 0, true);
     } else {
       const llama_pos pos[GGML_MROPE_SECTIONS] = {i, i, i, i};
-      batch.add_embd({hidden.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)},
-                     pos, 0, true);
+      batch.add_embd(
+          {hidden.data() + size_t(i) * d.n_embd, 1, size_t(d.n_embd)}, pos, 0,
+          true);
     }
   }
   // set for every pass: the context keeps them, and only a laya model has

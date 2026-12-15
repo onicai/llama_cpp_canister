@@ -95,7 +95,8 @@ jobs:
           echo "Installing tool chains & dependencies"
           pwd
           make summary
-          make install-icp
+          # No `make install-icp`: the native tests do not use icp, and icp-cli
+          # has no Intel macOS build since v1.9.0.
           make install-python
           make install-homebrew-mac
           make install-jp-mac
@@ -111,7 +112,6 @@ jobs:
           echo "python version  : $(python --version)"
           echo "jp version      : $(jp --version)"
           #echo "rustc version   : $(rustc --version)"
-          echo "icp version    : $(icp --version)"
           echo "Ensure conda works properly"
           conda info
           which pip

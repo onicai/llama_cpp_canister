@@ -36,7 +36,7 @@ VERSION_DIDC := $(shell curl --silent "https://api.github.com/repos/dfinity/cand
 # version to install for clang
 VERSION_CLANG := $(shell cat version_clang.txt)
 # version to install for icp-cli
-VERSION_ICP := 1.2.0
+VERSION_ICP := 1.11.0
 
 ###########################################################################
 # Use some clang tools that come with wasi-sdk

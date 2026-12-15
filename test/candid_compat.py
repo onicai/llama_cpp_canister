@@ -37,14 +37,31 @@ _TOKEN_ACCOUNTING_FIELDS = (
 )
 
 
+def _unescape_non_ascii(candid_text: str) -> str:
+    """``\\u{948}`` -> the character itself, for non-ASCII characters only.
+
+    icp-cli 1.11.0 prints combining marks (Devanagari vowel signs, for one) as
+    ``\\u{...}``; 1.10.0 and older print them raw. The value is the same. An
+    escaped backslash is matched first, so a literal ``\\\\u{948}`` stays as it is.
+    """
+
+    def char(match: re.Match[str]) -> str:
+        code = int(match.group(1), 16) if match.group(1) else 0
+        return chr(code) if code > 0x7F else match.group(0)
+
+    return re.sub(r"\\\\|\\u\{([0-9a-fA-F]{1,6})\}", char, candid_text)
+
+
 def norm(candid_text: str) -> str:
     """Normalize pretty-printed Candid so dfx-style and icp-style output compare equal.
 
+    - print non-ASCII characters raw (icp-cli 1.11.0 escapes combining marks),
     - collapse all whitespace runs (flattens icp's multi-line wrapping),
     - drop dfx's trailing ``;`` before a closing ``}`` (icp omits it),
     - collapse icp's top-level ``( <value> , )`` back to ``(<value>)``.
     """
-    s = re.sub(r"\s+", " ", candid_text).strip()  # flatten wrapping / collapse whitespace
+    s = _unescape_non_ascii(candid_text)
+    s = re.sub(r"\s+", " ", s).strip()  # flatten wrapping / collapse whitespace
     s = re.sub(r"\s*;\s*}", " }", s)  # `x;}` (dfx) -> `x }` (icp)
     s = re.sub(r"\s*,?\s*\)$", ")", s)  # `( ... , )` / `( ... )` -> top-level `)`
     s = re.sub(r"\(\s+", "(", s)  # `( x` -> `(x`

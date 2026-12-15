@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://github.com/dfinity/icp-cli/raw/refs/tags/v1.2.0/docs/schemas/icp-yaml-schema.json
+# yaml-language-server: $schema=https://github.com/dfinity/icp-cli/raw/refs/tags/v1.11.0/docs/schemas/icp-yaml-schema.json
 #
 # icp-cli project configuration. This replaces the legacy `dfx.json`, because dfx
 # is deprecated.
