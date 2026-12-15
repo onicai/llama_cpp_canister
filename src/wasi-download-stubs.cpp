@@ -42,7 +42,8 @@ std::vector<std::string> common_download_get_all_parts(const std::string &url) {
 
 int common_download_file_single(const std::string &url, const std::string &path,
                                 const common_download_opts &opts,
-                                bool skip_etag) {
+                                bool skip_etag, const std::string &lock_path,
+                                const std::string &alt_path) {
   IC_API::trap("common_download_file_single: no network in a canister (url=" +
                url + ")");
 }
@@ -84,7 +85,14 @@ hf_files get_repo_files(const std::string &repo_id, const std::string &token) {
 
 hf_files get_cached_files(const std::string &repo_id) { return {}; }
 
-std::string finalize_file(const hf_file &file) { return file.local_path; }
+std::string get_lock_path(const std::string &repo_id, const std::string &oid) {
+  return {};
+}
+
+std::string finalize_file(const hf_file &file,
+                          const std::function<bool()> &keep_waiting) {
+  return file.local_path;
+}
 
 bool remove_cached_repo(const std::string &repo_id) { return false; }
 

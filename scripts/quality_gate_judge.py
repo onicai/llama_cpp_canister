@@ -115,6 +115,10 @@ def start_server(
         "--no-warmup",
         "-np",
         "1",
+        # CPU only, like the canister: a GPU backend (Metal) rounds differently,
+        # so the byte-for-byte check of --backend both would compare kernels.
+        "-dev",
+        "none",
     ]
     # pylint: disable=consider-using-with
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -206,9 +210,10 @@ class CanisterBackend:
     ) -> Tuple[str, Dict[str, Any]]:
         """new_chat -> ingest to completion -> exactly ONE generation call.
 
-        max_tokens is enforced canister-side by set_max_tokens(), not per call.
+        The canister also clamps each call to set_max_tokens(); the tokens the
+        last ingest call returns count against max_tokens, so the output never
+        exceeds it, as with the native backend.
         """
-        del max_tokens  # enforced by set_max_tokens(), kept for a common signature
         self._cache_n += 1
         cache = f"qgj_{self._cache_n}.cache"
         base = ["--prompt-cache", cache]
@@ -225,9 +230,8 @@ class CanisterBackend:
         ]
 
         # Ingest with -n 1, exactly like test/test_qwen3.py::_ingest. Using a big
-        # -n here instead would let the model generate DURING ingestion and that
-        # output would be dropped - which for a Judge emitting a single digit
-        # means losing the entire answer.
+        # -n here instead would let the model generate the whole answer DURING
+        # ingestion, instead of in the one generation call production makes.
         out = ""
         eog = False
         tokens = 0
@@ -238,25 +242,30 @@ class CanisterBackend:
                     verify_certificate=False,
                 )
             )
+            # Since v0.23.0rc3 (#68) the token the last ingest call samples starts
+            # the response, and generation continues after it: keep the ingest
+            # output, exactly as test/test_qwen3.py::_ingest does. (Before #68,
+            # generation replayed that token, and the ingest output was dropped.)
+            out += ok["output"]
+            tokens += _opt(ok.get("n_tokens_generated")) or 0
+            eog = bool(ok["generated_eog"])
             if ok["prompt_remaining"] == "":
-                # Output from the ingest phase is DISCARDED, exactly as
-                # test/test_qwen3.py::_ingest does: generation replays from the
-                # cached state, so counting it here double-counts the first token
-                # (the canister returned '33' where native returned '3').
                 break
         else:
             raise RuntimeError("prompt ingestion did not complete in 60 calls")
 
-        # Then exactly ONE generation call, mirroring maxContinueLoopCount = 1.
-        ok = self._ok(
-            self.inst.run_update(
-                {"args": gen_args + ["-n", "1024", "-p", ""]},
-                verify_certificate=False,
+        # Then exactly ONE generation call, mirroring maxContinueLoopCount = 1,
+        # with what is left of max_tokens.
+        if not eog and tokens < max_tokens:
+            ok = self._ok(
+                self.inst.run_update(
+                    {"args": gen_args + ["-n", str(max_tokens - tokens), "-p", ""]},
+                    verify_certificate=False,
+                )
             )
-        )
-        out += ok["output"]
-        eog = bool(ok["generated_eog"])
-        tokens += _opt(ok.get("n_tokens_generated")) or 0
+            out += ok["output"]
+            eog = bool(ok["generated_eog"])
+            tokens += _opt(ok.get("n_tokens_generated")) or 0
 
         self.inst.remove_prompt_cache({"args": base}, verify_certificate=False)
         return out, {"generated_eog": eog, "n_tokens_generated": tokens}
