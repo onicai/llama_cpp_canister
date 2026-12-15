@@ -435,6 +435,10 @@ void test_decision(MockIC &mockIC) {
       "4449444c076c0391ecada008018dcddc9e0b02dee6f8ff0d056b02c8dc858a0371cdf1cbbe03716d036c03dbb70171d4c2a7b80404a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d066c039f93c60271fc91f4f8057194a5a3a60b710100010568656c6c6f01016e00045965733f01056d6179626500016e";
   const std::string ERR_BAD_JSON_STATE =
       "4449444c076c0391ecada008018dcddc9e0b02dee6f8ff0d056b02c8dc858a0371cdf1cbbe03716d036c03dbb70171d4c2a7b80404a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d066c039f93c60271fc91f4f8057194a5a3a60b71010000017b010171020657686963683f010161000171";
+  // The PR of ERR_BAD_JSON_STATE with a state of 129 nested arrays: one level
+  // past COMMON_RECURSIVE_LIMIT, where the decision walkers would recurse
+  const std::string ERR_DEEP_JSON_STATE =
+      "4449444c076c0391ecada008018dcddc9e0b02dee6f8ff0d056b02c8dc858a0371cdf1cbbe03716d036c03dbb70171d4c2a7b80404a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d066c039f93c60271fc91f4f8057194a5a3a60b7101000082025b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d010171020657686963683f010161000171";
   const std::string ERR_DUPLICATE_ID =
       "4449444c076c0391ecada008018dcddc9e0b02dee6f8ff0d056b02c8dc858a0371cdf1cbbe03716d036c03dbb70171d4c2a7b80404a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d066c039f93c60271fc91f4f8057194a5a3a60b710100010568656c6c6f020171020657686963683f0171020657686963683f010161000171";
   const std::string LOAD_TINYLAYA =
@@ -499,6 +503,8 @@ void test_decision(MockIC &mockIC) {
                "questions.n: a noul option key must be 'true' or 'false'");
   expect_error(mockIC, "invalid Json state", ERR_BAD_JSON_STATE, controller,
                "state: Json is not valid JSON");
+  expect_error(mockIC, "Json state too deep", ERR_DEEP_JSON_STATE, controller,
+               "state: JSON is nested more than 128 levels deep");
   expect_error(mockIC, "duplicate question id", ERR_DUPLICATE_ID, controller,
                "questions.q: duplicate id");
 

@@ -448,6 +448,19 @@ def test__validation(network: str) -> None:
         },
     )
     assert r == {"Err": {"Other": "state: Json is not valid JSON"}}
+    # One level past COMMON_RECURSIVE_LIMIT: rejected before the recursive walkers
+    deep = "[" * 129 + "]" * 129
+    r = decide(
+        network,
+        {
+            "state": {"Json": deep},
+            "questions": [
+                {"id": "q", "kind": {"choice": None}, "instructions": "Which?"}
+            ],
+            "options": [{"question_id": "q", "key": "a", "description": ""}],
+        },
+    )
+    assert r == {"Err": {"Other": "state: JSON is nested more than 128 levels deep"}}, r
 
 
 def test__question_over_the_budget(network: str) -> None:

@@ -66,5 +66,7 @@ Guidelines:
 - Leave out minor changes (tests, refactors, typo fixes): the full list of commits is
   appended below the summary.
 - Do not add a bullet to say that nothing changed somewhere.
+- State only what a test, measurement or the source shows. Give the workload a measurement
+  covers, and name a cause only when an experiment isolated it.
 
 Save the summary, without a markdown fence around it, to `docs/release-notes/<tag>.md`.
