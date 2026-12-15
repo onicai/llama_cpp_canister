@@ -372,7 +372,19 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       llama_numa_init(params.numa);
       g_backend_initialized = true;
     }
+    // ICPP-PATCH-START
+    // common_init_from_params also builds samplers from params.sampling, and
+    // common_sampler_init throws on a rejected grammar, which traps. The
+    // canister does not use those samplers (it creates its own for each call,
+    // after sampling_args_error has checked the arguments), except with
+    // --backend-sampling, where the context keeps them. So load without the
+    // grammar, and put it back for the check.
+    common_grammar grammar_at_load;
+    const bool hold_grammar = !params.sampling.backend_sampling;
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
     g_llama_init = common_init_from_params(params);
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
+    // ICPP-PATCH-END
 
     if (!g_llama_init) {
       LOG_ERR("%s: error: common_init_from_params returned null\n", __func__);

@@ -563,6 +563,18 @@ def test__run_update_after_sampling_args_err(network: str) -> None:
     assert "(variant { Ok" in response, response
 
 
+def test__sampling_args_err_with_model(network: str) -> None:
+    # --model in the same call: this call loads the model, and the load must not
+    # trap on the grammar either. The model stays loaded afterwards.
+    response = run_update_with(
+        network, ["--model", "models/tiny.gguf", "--grammar", 'root ::= root \\"a\\"']
+    )
+    assert "(variant { Err" in response, response
+    assert 'error = "failed to parse grammar"' in response, response
+    response = run_update_with(network, [])
+    assert "(variant { Ok" in response, response
+
+
 def test__malformed_grammar_still_traps(network: str) -> None:
     # The grammar parser itself throws, so the canister cannot check first:
     # the call traps with upstream's message (README-contributors-guide.md, bug

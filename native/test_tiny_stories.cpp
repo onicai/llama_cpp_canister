@@ -340,6 +340,12 @@ void test_tiny_stories(MockIC &mockIC) {
         "4449444c026c01dd9ad28304016d710100080e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865092d2d6772616d6d61720e256c6c67756964616e6365207b7d022d70024869022d6e0138",
         "failed to parse grammar: llguidance is not enabled");
 
+    // --model in the same call: the model is loaded (re-loaded) by this call,
+    // and common_init_from_params must not trap on the grammar either
+    expect_run_err(
+        "left-recursive grammar with --model",
+        "4449444c026c01dd9ad28304016d7101000a072d2d6d6f64656c1d6d6f64656c732f73746f726965733236304b746f6b3531322e676775660e2d2d70726f6d70742d63616368650d6772616d6d61722e6361636865092d2d6772616d6d617211726f6f74203a3a3d20726f6f7420226122022d70024869022d6e0138",
+        "failed to parse grammar");
     // -j '{"type":"string"}' -l 2-inf: a JSON schema is a grammar too
     expect_run_err(
         "EOG banned with a JSON schema",
