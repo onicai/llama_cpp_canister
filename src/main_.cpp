@@ -30,6 +30,7 @@
 #include "sampling.h"
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -65,6 +66,39 @@ static llama_context **g_ctx = nullptr;
 llama_model **g_model = nullptr;
 static common_sampler **g_smpl = nullptr;
 static common_params *g_params = nullptr;
+
+// ICPP-PATCH-START
+// The checks of common_sampler_init (common/sampling.cpp) that throw, for the
+// arguments that reach it: the parser already rejects non-finite penalties and
+// --ignore-eos with a grammar. A malformed grammar still traps, because the
+// grammar parser itself throws. Returns upstream's message, or "" when the
+// arguments are fine.
+static std::string sampling_args_error(const llama_model *model,
+                                       const common_params_sampling &sparams) {
+  const std::string &grammar = common_grammar_value(sparams.grammar);
+  if (grammar.empty()) return "";
+  const llama_vocab *vocab = llama_model_get_vocab(model);
+  for (const auto &b : sparams.logit_bias) {
+    if (b.bias == -INFINITY && llama_vocab_is_eog(vocab, b.token)) {
+      return "EOG tokens cannot be banned when a grammar is set";
+    }
+  }
+#ifndef LLAMA_USE_LLGUIDANCE
+  if (grammar.compare(0, 11, "%llguidance") == 0) {
+    return "failed to parse grammar: llguidance is not enabled";
+  }
+#endif
+  // A grammar that parses but is rejected, e.g. for left recursion: the init
+  // returns null and common_sampler_init throws "failed to parse grammar".
+  if (!sparams.grammar_lazy) {
+    llama_sampler *g =
+        llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+    if (!g) return "failed to parse grammar";
+    llama_sampler_free(g);
+  }
+  return "";
+}
+// ICPP-PATCH-END
 static std::vector<llama_token> *g_input_tokens = nullptr;
 static std::ostringstream *g_output_ss = nullptr;
 static std::vector<llama_token> *g_output_tokens = nullptr;
@@ -338,7 +372,19 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       llama_numa_init(params.numa);
       g_backend_initialized = true;
     }
+    // ICPP-PATCH-START
+    // common_init_from_params also builds samplers from params.sampling, and
+    // common_sampler_init throws on a rejected grammar, which traps. The
+    // canister does not use those samplers (it creates its own for each call,
+    // after sampling_args_error has checked the arguments), except with
+    // --backend-sampling, where the context keeps them. So load without the
+    // grammar, and put it back for the check.
+    common_grammar grammar_at_load;
+    const bool hold_grammar = !params.sampling.backend_sampling;
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
     g_llama_init = common_init_from_params(params);
+    if (hold_grammar) std::swap(grammar_at_load, params.sampling.grammar);
+    // ICPP-PATCH-END
 
     if (!g_llama_init) {
       LOG_ERR("%s: error: common_init_from_params returned null\n", __func__);
@@ -437,11 +483,11 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
   // with ITS --batch-size. A run_update/run_query call does not repeat that
   // flag, so `params.n_batch` here is common_params' 2048 default, not the
   // batch the context actually has. Sizing a decode from params.n_batch is
-  // therefore wrong: llama_decode asserts `n_tokens_all <= cparams.n_batch`
-  // (llama-context.cpp) and a failed GGML_ASSERT does not return an error --
-  // it traps the canister (IC0502 'unreachable'), which also leaves the
-  // caller's prompt-cache file half-written.
-  // Always size batches from the context, which is the value llama_decode
+  // therefore wrong: the decode requires `n_tokens_all <= cparams.n_batch`
+  // (llama-context.cpp). Up to b11476 that was a GGML_ASSERT, which trapped
+  // the canister (IC0502 'unreachable') and left the caller's prompt-cache
+  // file half-written; since b13298 the decode returns -1, and the call fails.
+  // Always size batches from the context, which is the value the decode
   // checks against. Same for n_ubatch, used by the non-causal assert.
   const int n_batch_ctx = (int)llama_n_batch(ctx);
   const int n_ubatch_ctx = (int)llama_n_ubatch(ctx);
@@ -897,6 +943,20 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
     }
   }
 
+  // ICPP-PATCH-START
+  // common_sampler_init throws on these sampling arguments, and a throw traps
+  // the canister: src/wasi-exception-stubs.cpp turns it into a trap, since the
+  // canister cannot use Wasm exceptions (a local replica rejects them,
+  // README-0005). Check them first and return an Err with upstream's message.
+  {
+    const std::string err = sampling_args_error(model, sparams);
+    if (!err.empty()) {
+      icpp_error_msg = err;
+      return 1;
+    }
+  }
+  // ICPP-PATCH-END
+
   // ICPP-PATCH: upstream now takes the sampler from common_init_result, but
   //             that one is owned by the persisted g_llama_init. We create &
   //             free our own sampler for each call instead.
@@ -1029,7 +1089,17 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
     int enc_input_size = embd_inp.size();
     llama_token *enc_input_buf = embd_inp.data();
 
-    if (llama_encode(ctx, llama_batch_get_one(enc_input_buf, enc_input_size))) {
+    // ICPP-PATCH: common_batch aborts (a trap) on more tokens than the
+    //             context's n_batch, where llama_encode returned an error.
+    //             Keep the error: the encoder input is not split in batches.
+    if (enc_input_size > n_batch_ctx) {
+      LOG_ERR("%s : failed to eval\n", __func__);
+      icpp_error_msg = std::format("{}: error: failed to eval (-1-)", __func__);
+      return 1;
+    }
+    common_batch enc_batch =
+        common_batch_get_one(ctx, enc_input_buf, enc_input_size);
+    if (llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, enc_batch.get())) {
       LOG_ERR("%s : failed to eval\n", __func__);
       // ICPP-PATCH-START
       icpp_error_msg = std::format("{}: error: failed to eval (-1-)", __func__);
@@ -1180,8 +1250,8 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
       for (int i = 0; i < (int)embd.size(); i += n_eval) {
         n_eval = (int)embd.size() - i;
         // ICPP-PATCH: clamp to the CONTEXT's batch (see n_batch_ctx above),
-        // not params.n_batch -- exceeding it trips a GGML_ASSERT in
-        // llama_decode, which traps instead of returning an error.
+        // not params.n_batch -- exceeding it fails the decode (a trap up to
+        // b11476, an error since b13298).
         if (n_eval > n_batch_ctx) {
           n_eval = n_batch_ctx;
         }
@@ -1230,8 +1300,9 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
 
         LOG_DBG("eval: %s\n", string_from(ctx, embd).c_str());
 
+        common_batch batch = common_batch_get_one(ctx, &embd[i], n_eval);
         const uint64_t ins_decode_0 = instruction_counter();
-        if (llama_decode(ctx, llama_batch_get_one(&embd[i], n_eval))) {
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
           LOG_ERR("%s : failed to eval\n", __func__);
           // ICPP-PATCH-START
           icpp_error_msg =

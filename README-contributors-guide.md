@@ -227,6 +227,26 @@ the old value passes the stamp check, loads, and traps again (the v3-stamp cache
 `README-0003-305ba519-IC0502.md`). Model-level factors are covered separately by the model-id
 stamp. There is a matching comment at the `state_layout_desc` definition.
 
+**Sampling arguments.** `common_sampler_init` (`common/sampling.cpp`) throws on bad sampling
+arguments. `sampling_args_error()` in `src/main_.cpp` runs its checks first and returns an
+`Err` with upstream's message for:
+- an EOG token banned (`-l <id>-inf`) while a grammar is set;
+- a `%llguidance` grammar;
+- a grammar that parses but is rejected, e.g. for left recursion (the grammar init returns
+  null).
+
+Tested in `native/test_tiny_stories.cpp` and `test/test_tiny_stories.py`.
+
+These still trap, because the throw happens where the canister cannot check first:
+- a bad flag value, such as `--repeat-penalty 0` (the handlers in `common/arg.cpp` throw);
+- a malformed grammar (the grammar parser throws).
+
+On each upgrade, diff `common_sampler_init`'s throws against `sampling_args_error()`.
+
+Wasm exception handling would make the `catch` blocks work, but a local replica rejects a
+module that uses it; mainnet was not checked (README-0005-4b6414fa9.md, "Wasm features a
+local replica rejects").
+
 A useful corollary for diagnosis: a C++ throw surfaces as **`IC0503`** with an
 `UNCAUGHT C++ EXCEPTION [type]: message` payload, whereas a failed `GGML_ASSERT` or a real
 memory fault surfaces as **`IC0502`**. The error code alone tells you which class you are in.
@@ -460,9 +480,14 @@ question types of the batch (`llama_set_decision_type` in `68a90c951`).
 fork commits touch (`git log b13298..<tag> -- <files>`) and the upstream decision server
 (`tools/server/server-decision.cpp`, ported by `src/decision.cpp`).
 
-**Deprecated upstream, still used here:** `llama_decode`, `llama_encode`, `llama_batch_init` and
-`llama_batch_get_one` (#32306). Move `src/main_.cpp` and `src/decision.cpp` to `llama_process` +
-`llama_batch_ext` the way `tools/completion/completion.cpp` does, before upstream removes them.
+**Batches since v0.25.0rc2:** the canister builds batches with `common_batch` and calls
+`llama_process`, as `tools/completion/completion.cpp` does. The deprecated `llama_decode`,
+`llama_encode` and `llama_batch_*` (#32306) are no longer used. Two differences from the old
+path to keep in mind:
+- `common_batch` aborts (a trap) on more tokens than the context's `n_batch`, where
+  `llama_decode` returned an error. Every caller must clamp or check first, as the decode loop
+  and the encoder input in `main_.cpp` do.
+- `llama_process` logs nothing on an error return, unlike the `llama_decode` wrapper.
 
 **`version_fork.env`** pins the fork commit and, for the release notes, the upstream release
 (`LLAMA_CPP_RELEASE`, `LLAMA_CPP_COMMIT`, `LLAMA_CPP_VERSION`); its header has the commands.
