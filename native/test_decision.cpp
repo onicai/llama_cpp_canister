@@ -1302,6 +1302,26 @@ void test_decision_kev(MockIC &mockIC) {
           "kev two sequences: got " + e.err_text);
   }
 
+  // --- a context batch below the 8-token ingest step: an Err, no abort. The
+  //     question prompt must fit the batch, and is checked before the state
+  //     is ingested
+  // '(record { args = vec {"--model"; <Kev-0.8B>; "--no-warmup"; "-c"; "8192";
+  //   "-b"; "4"; "-ub"; "4"} })'
+  mockIC.run_test(
+      "test_decision_kev: load with -b 4", load_model,
+      "4449444c026c01dd9ad28304016d71010009072d2d6d6f64656c306d6f64656c732f67676d6c"
+      "2d6f72672f4b65762d302e38422d474755462f4b65762d302e38422d51385f302e676775660b"
+      "2d2d6e6f2d7761726d7570022d630438313932022d620134032d75620134",
+      "", silent_on_trap, controller);
+  {
+    const DecisionReply e =
+        call(mockIC, "kev batch below the step", KEV_LONG_STATE, controller);
+    check(e.label == "Err" &&
+              e.err_text.find("more than the loaded --ubatch-size") !=
+                  std::string::npos,
+          "kev batch below the step: got " + e.label + " " + e.err_text);
+  }
+
   // --- another context layout (-c 4096) does not use the stored state
   mockIC.run_test("test_decision_kev: load with -c 4096", load_model,
                   LOAD_KEV_CTX_4096, "", silent_on_trap, controller);
