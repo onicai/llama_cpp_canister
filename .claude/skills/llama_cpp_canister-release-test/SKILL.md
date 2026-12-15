@@ -66,7 +66,7 @@ pkill -f pocket-ic 2>/dev/null || true
 rm -rf .icp/cache
 ```
 
-Verify the icp-cli version (`icp --version`); this flow was validated on 1.2.0.
+Verify the icp-cli version (`icp --version`); this flow was last validated on 1.7.0 (v0.25.0rc1).
 
 ## 3. Create conda environment + install deps
 
