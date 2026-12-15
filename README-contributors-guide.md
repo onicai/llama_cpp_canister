@@ -244,7 +244,8 @@ These still trap, because the throw happens where the canister cannot check firs
 On each upgrade, diff `common_sampler_init`'s throws against `sampling_args_error()`.
 
 Wasm exception handling would make the `catch` blocks work, but a local replica rejects a
-module that uses it (mainnet was not checked) (README-0005-4b6414fa9.md, "Wasm features a local replica rejects").
+module that uses it; mainnet was not checked (README-0005-4b6414fa9.md, "Wasm features a
+local replica rejects").
 
 A useful corollary for diagnosis: a C++ throw surfaces as **`IC0503`** with an
 `UNCAUGHT C++ EXCEPTION [type]: message` payload, whereas a failed `GGML_ASSERT` or a real
