@@ -2,7 +2,7 @@
 // a slice of Laya published by ggml-org for llama.cpp's own tests. Its outputs
 // are near-uniform, so these tests check the mechanics (validation, access,
 // ordering, probabilities, resume across calls), not the answers. Answer
-// quality is checked by test/test_decision.py with Julia-1 and Laya.
+// quality is checked by test/test_decision.py with Julia-1.5 and Laya.
 //
 // Floats differ between arm64 and x86_64, so the replies are decoded and
 // checked value by value instead of comparing Candid hex.
@@ -443,8 +443,8 @@ void test_decision(MockIC &mockIC) {
       "4449444c076c0391ecada008018dcddc9e0b02dee6f8ff0d056b02c8dc858a0371cdf1cbbe03716d036c03dbb70171d4c2a7b80404a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d066c039f93c60271fc91f4f8057194a5a3a60b710100010568656c6c6f020171020657686963683f0171020657686963683f010161000171";
   const std::string LOAD_TINYLAYA =
       "4449444c026c01dd9ad28304016d71010009072d2d6d6f64656c486d6f64656c732f67676d6c2d6f72672f74696e796c6179612d666f722d74657374696e672d676775662f74696e796c6179612d666f722d74657374696e672d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438";
-  const std::string LOAD_JULIA_1 =
-      "4449444c026c01dd9ad28304016d71010009072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438";
+  const std::string LOAD_JULIA =
+      "4449444c026c01dd9ad28304016d71010009072d2d6d6f64656c2f6d6f64656c732f6f6e696361692f4a756c69612d312e352d474755462f4a756c69612d312e352d6633322e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438";
   const std::string RUN_UPDATE_LOAD_TINYLAYA =
       "4449444c026c01dd9ad28304016d7101000f072d2d6d6f64656c486d6f64656c732f67676d6c2d6f72672f74696e796c6179612d666f722d74657374696e672d676775662f74696e796c6179612d666f722d74657374696e672d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d756204323034380e2d2d70726f6d70742d63616368650e6465636973696f6e2e6361636865022d70026869022d6e0131";
   const std::string LOAD_STORIES =
@@ -459,16 +459,16 @@ void test_decision(MockIC &mockIC) {
       "4449444c016c02deb5daad0478f3a29d8e0778010014000000000000001400000000000000";
   const std::string MAX_TOKENS_4 =
       "4449444c016c02deb5daad0478f3a29d8e0778010004000000000000000400000000000000";
-  const std::string LOAD_JULIA_1_MEMORY =
-      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265066d656d6f7279";
+  const std::string LOAD_JULIA_MEMORY =
+      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2f6d6f64656c732f6f6e696361692f4a756c69612d312e352d474755462f4a756c69612d312e352d6633322e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265066d656d6f7279";
   const std::string INTENT_ONLY_SCOPED =
       "4449444c086c0494e3e5c6070191ecada008028dcddc9e0b03dee6f8ff0d066e716b02c8dc858a0371cdf1cbbe03716d046c03dbb70171d4c2a7b80405a5adfee906716b03d8b1a8c8047fd2e6e5c6077fe1febe850c7f6d076c039f93c60271fc91f4f8057194a5a3a60b710100010777696e646f77730098017b226d657373616765223a202248692c204920776173206368617267656420747769636520666f72206d79206f7264657220233434373120616e6420492077616e74206120726566756e642e222c2022706c616e223a202270726f222c20226f72646572223a207b226964223a20343437312c20226974656d73223a205b2270686f6e652063617365222c202263686172676572225d7d7d0106696e74656e74021c5768617420646f65732074686520637573746f6d65722077616e743f0406726566756e641077616e7473206d6f6e6579206261636b06696e74656e740663616e63656c1877616e747320746f2063616e63656c20616e206f7264657206696e74656e7405747261636b1f77616e747320746f206b6e6f7720776865726520616e206f7264657220697306696e74656e74056f746865720d616e797468696e6720656c736506696e74656e74";
   const std::string MAX_TOKENS_2_63 =
       "4449444c016c02deb5daad0478f3a29d8e0778010000000000000000000000000000000080";
-  const std::string LOAD_JULIA_1_FILE =
-      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f72650466696c65";
-  const std::string LOAD_JULIA_1_NO_STORE_VALUE =
-      "4449444c026c01dd9ad28304016d7101000a072d2d6d6f64656c2e6d6f64656c732f67676d6c2d6f72672f4a756c69612d312d474755462f4a756c69612d312d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265";
+  const std::string LOAD_JULIA_FILE =
+      "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c2f6d6f64656c732f6f6e696361692f4a756c69612d312e352d474755462f4a756c69612d312e352d6633322e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f72650466696c65";
+  const std::string LOAD_JULIA_NO_STORE_VALUE =
+      "4449444c026c01dd9ad28304016d7101000a072d2d6d6f64656c2f6d6f64656c732f6f6e696361692f4a756c69612d312e352d474755462f4a756c69612d312e352d6633322e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f7265";
   const std::string LOAD_TINYLAYA_BAD_STORE =
       "4449444c026c01dd9ad28304016d7101000b072d2d6d6f64656c486d6f64656c732f67676d6c2d6f72672f74696e796c6179612d666f722d74657374696e672d676775662f74696e796c6179612d666f722d74657374696e672d51385f302e676775660b2d2d6e6f2d7761726d7570022d630432303438022d620432303438032d75620432303438152d2d6465636973696f6e2d706173732d73746f726505626f677573";
 
@@ -589,10 +589,10 @@ void test_decision(MockIC &mockIC) {
 
   // --- the answers kept between calls belong to the model that computed them:
   //     the "fresh" call above left a partial tinylaya answer of PR_REQUEST.
-  //     Julia-1 must answer it itself (tinylaya's answers are near-uniform).
-  mockIC.run_test("test_decision: load Julia-1", load_model, LOAD_JULIA_1, "",
+  //     Julia-1.5 must answer it itself (tinylaya's answers are near-uniform).
+  mockIC.run_test("test_decision: load Julia-1.5", load_model, LOAD_JULIA, "",
                   silent_on_trap, controller);
-  mockIC.run_test("test_decision: budget 250 (Julia-1)", set_max_tokens,
+  mockIC.run_test("test_decision: budget 250 (Julia-1.5)", set_max_tokens,
                   MAX_TOKENS_250, "", silent_on_trap, controller);
   {
     DecisionReply j = call(mockIC, "other model 1", PR_REQUEST, controller);
@@ -606,17 +606,17 @@ void test_decision(MockIC &mockIC) {
         p_refund = j.p_probability[k];
       }
     }
-    check(p_refund > 0.5, "other model: intent was not answered by Julia-1 "
+    check(p_refund > 0.5, "other model: intent was not answered by Julia-1.5 "
                           "(stale answers of another model?), p(refund) = " +
                               std::to_string(p_refund));
   }
 
   // --- a pass over several calls, in windows of encoder layers, gets the
-  //     same probabilities as one pass. Julia-1 has 22 encoder layers of
+  //     same probabilities as one pass. Julia-1.5 has 22 encoder layers of
   //     n_embd 384, and its intent prompt 87 tokens: a budget of 4 runs one
   //     layer per call (every split point), a budget of 20 five (5 calls).
-  const int32_t JULIA_1_ENC_LAYERS = 22;
-  const int32_t JULIA_1_N_EMBD = 384;
+  const int32_t JULIA_ENC_LAYERS = 22;
+  const int32_t JULIA_N_EMBD = 384;
   const int32_t INTENT_TOKENS = 87;
   const uint32_t PASS_MAGIC = 0x7361706c;
   const uint32_t PASS_VERSION = 2;
@@ -658,7 +658,7 @@ void test_decision(MockIC &mockIC) {
     int calls = 0;
     const DecisionReply w = call_until_done(mockIC, "windows file", INTENT_ONLY,
                                             controller, 30, calls, 4);
-    check(calls == JULIA_1_ENC_LAYERS - 1,
+    check(calls == JULIA_ENC_LAYERS - 1,
           "windows file: expected 22 calls, got " + std::to_string(calls + 1));
     check_same(w, one_pass, "windows file", controller);
   }
@@ -721,8 +721,8 @@ void test_decision(MockIC &mockIC) {
     const DecisionReply first =
         call(mockIC, "reload file 1", INTENT_ONLY, controller);
     check(first.pending.size() == 1, "reload file 1: expected a partial pass");
-    mockIC.run_test("test_decision: reload Julia-1 (file store)", load_model,
-                    LOAD_JULIA_1_FILE, "", silent_on_trap, controller);
+    mockIC.run_test("test_decision: reload Julia-1.5 (file store)", load_model,
+                    LOAD_JULIA_FILE, "", silent_on_trap, controller);
     int calls = 0;
     const DecisionReply w = call_until_done(mockIC, "reload file", INTENT_ONLY,
                                             controller, 10, calls, 20);
@@ -734,7 +734,7 @@ void test_decision(MockIC &mockIC) {
     // a pass file that is not a valid pass of this question in this load is
     // not used: the pass starts over (5 calls instead of the 4 that continue
     // it). The pass file the canister wrote itself, put back, continues.
-    const size_t full = size_t(INTENT_TOKENS) * JULIA_1_N_EMBD;
+    const size_t full = size_t(INTENT_TOKENS) * JULIA_N_EMBD;
     using make_bytes =
         std::function<std::string(uint64_t, const std::string &)>;
     auto bytes = [&](uint32_t magic, uint32_t version, int64_t load_delta,
@@ -747,7 +747,7 @@ void test_decision(MockIC &mockIC) {
       };
     };
     const uint32_t M = PASS_MAGIC, V = PASS_VERSION;
-    const int32_t T = INTENT_TOKENS, E = JULIA_1_N_EMBD;
+    const int32_t T = INTENT_TOKENS, E = JULIA_N_EMBD;
     const std::vector<std::tuple<std::string, make_bytes, int>> cases = {
         {"its own file, put back",
          [](uint64_t, const std::string &own) { return own; }, 4},
@@ -765,9 +765,9 @@ void test_decision(MockIC &mockIC) {
         {"another n_embd",
          bytes(M, V, 0, 5, T, 128, 6, "intent", size_t(T) * 128), 5},
         {"layer 0", bytes(M, V, 0, 0, T, E, 6, "intent", full), 5},
-        // JULIA_1_ENC_LAYERS itself is a pass whose head is left
+        // JULIA_ENC_LAYERS itself is a pass whose head is left
         {"layer past the encoder",
-         bytes(M, V, 0, JULIA_1_ENC_LAYERS + 1, T, E, 6, "intent", full), 5},
+         bytes(M, V, 0, JULIA_ENC_LAYERS + 1, T, E, 6, "intent", full), 5},
         {"negative layer", bytes(M, V, 0, -3, T, E, 6, "intent", full), 5},
         // sizes that would allocate without bound are refused before reading
         {"huge token count", bytes(M, V, 0, 5, 1 << 30, E, 6, "intent", 0), 5},
@@ -839,8 +839,8 @@ void test_decision(MockIC &mockIC) {
   }
 
   // memory store
-  mockIC.run_test("test_decision: load Julia-1 (memory store)", load_model,
-                  LOAD_JULIA_1_MEMORY, "", silent_on_trap, controller);
+  mockIC.run_test("test_decision: load Julia-1.5 (memory store)", load_model,
+                  LOAD_JULIA_MEMORY, "", silent_on_trap, controller);
   mockIC.run_test("test_decision: budget 20 (memory store)", set_max_tokens,
                   MAX_TOKENS_20, "", silent_on_trap, controller);
   {
@@ -916,8 +916,9 @@ void test_decision(MockIC &mockIC) {
         call(mockIC, "memory reload 1", INTENT_ONLY, controller);
     check(first.pending.size() == 1,
           "memory reload 1: expected a partial pass");
-    mockIC.run_test("test_decision: reload Julia-1 (memory store)", load_model,
-                    LOAD_JULIA_1_MEMORY, "", silent_on_trap, controller);
+    mockIC.run_test("test_decision: reload Julia-1.5 (memory store)",
+                    load_model, LOAD_JULIA_MEMORY, "", silent_on_trap,
+                    controller);
     int calls = 0;
     const DecisionReply w = call_until_done(mockIC, "memory reload",
                                             INTENT_ONLY, controller, 10, calls);
@@ -950,7 +951,7 @@ void test_decision(MockIC &mockIC) {
     for (const auto &[what, load] :
          std::vector<std::pair<std::string, std::string>>{
              {"bogus", LOAD_TINYLAYA_BAD_STORE},
-             {"no value", LOAD_JULIA_1_NO_STORE_VALUE}}) {
+             {"no value", LOAD_JULIA_NO_STORE_VALUE}}) {
       std::string out;
       mockIC.run_test("test_decision: load with a bad pass store (" + what +
                           ")",
@@ -960,7 +961,7 @@ void test_decision(MockIC &mockIC) {
     }
     const DecisionReply r =
         call(mockIC, "after a bad pass store", INTENT_ONLY, controller);
-    check(r.label == "Ok", "after a bad pass store: Julia-1 is not loaded");
+    check(r.label == "Ok", "after a bad pass store: Julia-1.5 is not loaded");
     int calls = 0;
     call_until_done(mockIC, "after a bad pass store", INTENT_ONLY, controller,
                     10, calls);

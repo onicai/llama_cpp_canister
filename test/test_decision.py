@@ -4,7 +4,7 @@ Runs against the decision model that scripts/qa_deploy_and_pytest.py uploaded as
 models/model.gguf. DECISION_MODEL selects which one it is, and so which budget,
 request and reference answers apply (see MODELS):
 
-    DECISION_MODEL=julia-1   (default)  ggml-org/Julia-1-GGUF  Julia-1-Q8_0.gguf
+    DECISION_MODEL=julia-1.5 (default)  onicai/Julia-1.5-GGUF  Julia-1.5-f32.gguf
     DECISION_MODEL=laya                 ggml-org/Laya-GGUF     Laya-Q8_0.gguf
     DECISION_MODEL=kev-0.8b             ggml-org/Kev-0.8B-GGUF Kev-0.8B-Q8_0.gguf
 
@@ -13,13 +13,12 @@ reply is checked structurally, and by an encoder independent of icpp-pro.
 
 The reference answers come from llama-server (CPU, `-dev none`) built from the
 same llama_cpp_onicai_fork commit, POST /v1/systemone with the same request.
-Decision models are sensitive to kernel rounding (Julia-1 more than Laya), so:
+A decision model's probabilities move with kernel rounding, so:
 - a choice question whose reference top probability is >= CLEAR must get the
   same choice;
-- every probability must be within the model's tolerance of the reference
-  (Laya; Julia-1 has none, see MODELS).
+- every probability must be within the model's tolerance of the reference.
 
-Run (DECISION_MODEL defaults to julia-1):
+Run (DECISION_MODEL defaults to julia-1.5):
 $ pytest -vv --network local --identity llama-cpp-testing test/test_decision.py
 """
 
@@ -146,44 +145,42 @@ LOAD_ARGS = '"--no-warmup"; "-c"; "2048"; "-b"; "2048"; "-ub"; "2048"'
 # probabilities, and the llama-server (CPU) reference answers for the request.
 # Reference format: question id -> {option key -> probability}; noul -> {"true": p}
 MODELS: Dict[str, Dict[str, Any]] = {
-    # Julia-1 at Q8_0 is sensitive to kernel rounding: llama-server itself gives
-    # different answers on CPU and Metal for some questions (frustration: CPU
-    # "mildly annoyed", Metal "annoyed"). So no tolerance on its probabilities,
-    # only the clear decisions (reference top probability >= CLEAR) must match.
-    "julia-1": {
+    # Julia-1.5 runs in f32: at Q8_0 it answers 2 of these 5 questions differently,
+    # and f16 costs ~3x the instructions of f32 in the canister.
+    "julia-1.5": {
         "load_args": LOAD_ARGS,
-        "budget": 200,
-        "tolerance": None,
+        "budget": 120,
+        "tolerance": 0.01,
         "state": PR_STATE,
         "questions": PR_QUESTIONS,
         "reference": {
             "intent": {
-                "refund": 0.9897,
-                "cancel": 0.0001,
-                "track": 0.0102,
-                "other": 0.0,
+                "refund": 0.9859,
+                "cancel": 0.0025,
+                "track": 0.0022,
+                "other": 0.0095,
             },
-            "urgent": {"true": 0.4238},
+            "urgent": {"true": 0.1498},
             "frustration": {
-                "calm": 0.0886,
-                "mildly annoyed": 0.478,
-                "annoyed": 0.4309,
-                "angry": 0.0025,
+                "calm": 0.0017,
+                "mildly annoyed": 0.2807,
+                "annoyed": 0.684,
+                "angry": 0.0336,
             },
-            "refund": {"true": 0.3373},
+            "refund": {"true": 0.8013},
             "team": {
-                "billing": 0.0093,
-                "shipping": 0.0661,
-                "technical": 0.0452,
-                "sales": 0.3999,
-                "legal": 0.0513,
-                "returns": 0.0295,
-                "fraud": 0.06,
-                "accounts": 0.0101,
-                "retention": 0.0131,
-                "other": 0.3155,
+                "billing": 0.016,
+                "shipping": 0.0782,
+                "technical": 0.0943,
+                "sales": 0.1489,
+                "legal": 0.3674,
+                "returns": 0.1452,
+                "fraud": 0.0133,
+                "accounts": 0.109,
+                "retention": 0.0046,
+                "other": 0.0231,
             },
-        },  # filled in from REFERENCES below
+        },
     },
     # Laya evaluates at most 33 tokens per update call (~1.2 B instructions per
     # token), so it gets a compact request: every question fits in 32 tokens.
@@ -300,11 +297,11 @@ DecisionResult = Types.Variant(
 
 
 def model() -> Dict[str, Any]:
-    return MODELS[os.environ.get("DECISION_MODEL", "julia-1")]
+    return MODELS[os.environ.get("DECISION_MODEL", "julia-1.5")]
 
 
 def is_kev() -> bool:
-    return os.environ.get("DECISION_MODEL", "julia-1").startswith("kev")
+    return os.environ.get("DECISION_MODEL", "julia-1.5").startswith("kev")
 
 
 def flat(state: Any, questions: Dict[str, Any]) -> Dict[str, Any]:
@@ -535,14 +532,13 @@ def test__decisions_match_llama_server(network: str) -> None:
             f"{'':12s} reference {json.dumps({k: round(v, 4) for k, v in ref.items()})}"
         )
         assert abs(sum(got[qid].values()) - 1.0) < 1e-6
-        if m["tolerance"] is not None:
-            for key, p in ref.items():
-                assert abs(got[qid][key] - p) <= m["tolerance"], (
-                    qid,
-                    key,
-                    got[qid][key],
-                    p,
-                )
+        for key, p in ref.items():
+            assert abs(got[qid][key] - p) <= m["tolerance"], (
+                qid,
+                key,
+                got[qid][key],
+                p,
+            )
         if "choice" in answer["kind"] and max(ref.values()) >= CLEAR:
             assert answer["choice"] == max(ref, key=ref.get), (
                 qid,
@@ -741,7 +737,7 @@ def test__no_budget_never_traps(network: str) -> None:
     assert probabilities(r["Ok"]) == probabilities(budgeted)
 
     if not is_kev():
-        # a question too long for one message (Julia-1: ~210 tokens, Laya: ~35)
+        # a question too long for one message (Julia-1.5: ~150 tokens, Laya: ~35)
         request = long_request(f"long{int(time.time())}")
         r = decide(network, request, method="run_decision_full")
         assert "Ok" in r and r["Ok"]["pending"] == [], r
@@ -759,7 +755,7 @@ def test__no_budget_never_traps(network: str) -> None:
 
 def long_request(scope: str, repeats: int = 20) -> Dict[str, Any]:
     """The intent question about a long state (`repeats` x LAYA_STATE, 20: ~240
-    tokens): over one message for Julia-1 and Laya, so its pass runs in windows
+    tokens): over one message for Julia-1.5 and Laya, so its pass runs in windows
     of encoder layers. The state makes it long: the model's template cuts the
     instructions and options to its max_head_tokens."""
     m = model()
