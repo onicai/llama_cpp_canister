@@ -2024,7 +2024,9 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
       while (n_cached < n_state && (budget == 0 || used < budget)) {
         size_t end = std::min(n_state, (n_cached / KEV_STEP + 1) * KEV_STEP);
         if (budget > 0) {
-          end = std::min(end, n_cached + (size_t)(budget - used));
+          // bounded before it is narrowed to the (wasm32) size_t
+          end = n_cached +
+                (size_t)std::min<uint64_t>(end - n_cached, budget - used);
         }
         if (!guard.fits((end - n_cached) * guard.per_token(end) + save_cost)) {
           break;
@@ -2081,7 +2083,8 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
   bool at_checkpoint = true;
   const auto reload = [&]() {
     llama_memory_clear(mem, true);
-    return load(path, state) && n_cached == n_state;
+    // loading a file that does not exist throws: a trap in the canister
+    return size_or_zero(path) > 0 && load(path, state) && n_cached == n_state;
   };
   const auto answer = [&](const task &t, uint64_t i0, uint64_t n_evaluated,
                           const std::vector<float> &scores) {

@@ -2084,11 +2084,13 @@ void test_decision_julia2(MockIC &mockIC) {
           << "not this build\n";
     }
     n_tokens = 0;
-    do {
+    for (int i = 0; i < 40; i++) {
       r = call(mockIC, "julia2 stale 2", J2_SMALL, controller);
       n_tokens += r.input_tokens;
-    } while (r.label == "Ok" && !r.pending.empty() && r.input_tokens > 0);
-    check(n_tokens == full.input_tokens - n_state &&
+      if (r.label != "Ok" || r.pending.empty()) break;
+    }
+    check(r.label == "Ok" && r.pending.empty() &&
+              n_tokens == full.input_tokens - n_state &&
               r.p_probability == full.p_probability,
           "julia2 stale checkpoint: the question starts over");
 
@@ -2136,7 +2138,7 @@ void test_decision_julia2(MockIC &mockIC) {
     const std::vector<fs::path> own = stored_questions(controller);
     check(own.size() == 1, "julia2 foreign: stored");
     std::string other;
-    for (int i = 0; i < 20 && other.empty(); i++) {
+    for (int i = 0; i < 20 && own.size() == 1 && other.empty(); i++) {
       for (const auto &path : stored_questions(controller)) {
         if (path != own.front()) other = path.string();
       }
@@ -2144,7 +2146,7 @@ void test_decision_julia2(MockIC &mockIC) {
         call(mockIC, "julia2 foreign 2", J2_SPECIAL, controller);
     }
     check(!other.empty(), "julia2 foreign: no checkpoint of the other state");
-    if (!own.empty() && !other.empty()) {
+    if (own.size() == 1 && !other.empty()) {
       fs::copy_file(other, own.front(), fs::copy_options::overwrite_existing);
       finish("julia2 foreign checkpoint", 0);
       call(mockIC, "julia2 garbage 1", J2_SMALL, controller);
@@ -2230,7 +2232,8 @@ void test_decision_julia2(MockIC &mockIC) {
     mockIC.drain();
     mockIC.set_auto_drain(true);
     g_max_decision_states_per_scope = per_scope;
-    for (const MockIC::CallHandle h : {a, b}) {
+    size_t n_pending = 0;
+    for (const auto &[h, n_questions] : {std::pair{a, 2}, std::pair{b, 1}}) {
       check(mockIC.call_done(h) && !mockIC.was_rejected(h),
             "julia2 side by side: a call did not end");
       const DecisionReply r = decode_reply(mockIC.reply_hex(h));
@@ -2238,7 +2241,11 @@ void test_decision_julia2(MockIC &mockIC) {
                 r.input_tokens <= 2 * (full.input_tokens + n_state),
             "julia2 side by side: " + std::to_string(r.input_tokens) +
                 " tokens " + r.err_text);
+      check(r.a_ids.size() + r.pending.size() == (size_t)n_questions,
+            "julia2 side by side: a question is neither answered nor pending");
+      n_pending += r.pending.size();
     }
+    check(n_pending > 0, "julia2 side by side: no call was stopped");
   }
 
   // --- a question in a scope: the cleanup timer and remove_decision_scope

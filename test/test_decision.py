@@ -682,6 +682,45 @@ def test__julia2_more_options_than_other_models(network: str) -> None:
     assert abs(got["shoes"] - JULIA2_SHOES) <= model()["tolerance"], got["shoes"]
 
 
+def test__julia2_state_removed_between_questions(network: str, principal: str) -> None:
+    """The stored state disappears (the cleanup timer, a cap) while the first of
+    two questions is half done: the next calls answer it from its checkpoint and
+    store the state again for the second. Only the wasm can show this: natively
+    a throw on the missing file is caught, in the canister it is a trap."""
+    if not is_julia2():
+        return
+    m = model()
+    set_budget(network, 0)
+    two = dict(list(m["questions"].items())[:2])
+    request = flat(m["state"], two)
+    expected = decide_all(network, request)[-1]
+    # the tokens of the first question, on the state that is stored now
+    first = flat(m["state"], dict(list(two.items())[:1]))
+    n_first = sum(r["input_tokens"] for r in decide_all(network, first))
+
+    scope = f"gone{int(time.time())}"
+    request["scope"] = [scope]
+    set_budget(network, 8)
+    # store the state, and decode the first question up to its last tokens: the
+    # call after that then has room to go on with the second
+    n_done = 0
+    for _ in range(60):
+        r = decide(network, request)
+        assert "Ok" in r and len(r["Ok"]["pending"]) == 2, r
+        n_done += r["Ok"]["input_tokens"]
+        if n_done + 8 >= r["Ok"]["state_tokens"][0] + n_first:
+            break
+    key = r["Ok"]["state_key"][0]
+    path = f".canister_cache/{principal}/sessions/{scope}/decision-state-{key}.session"
+    removed = call(network, "filesystem_remove", f'(record {{filename = "{path}"}})')
+    assert "Ok" in removed and "removed = true" in removed, removed
+
+    set_budget(network, 0)
+    replies = decide_all(network, request)
+    assert replies[0]["state_key"] == [], replies[0]
+    assert probabilities(replies[-1]) == probabilities(expected)
+
+
 def test__kev_scopes_keep_separate_states(network: str) -> None:
     """A caller (e.g. a gateway) keeps one set of stored states per scope."""
     if not stores_state():

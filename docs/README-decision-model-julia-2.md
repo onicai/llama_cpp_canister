@@ -74,8 +74,9 @@ arguments below. One `run_decision_full` call per row, except where noted:
 | one more yes/no question about the stored 1,999 tokens                      | 34     | 7 s   | 57 B         |
 
 - **The cost is the number of tokens:** ~1.43 B instructions each, rising to ~1.7 B on a
-  2,000-token state, and about as many cycles on the local replica. Every option adds its tokens, so a long
-  list is expensive: keep the keys short and leave out descriptions that add nothing.
+  2,000-token state, and about as many cycles on the local replica. Every option adds its
+  tokens, so a long list is expensive: keep the keys short and leave out descriptions that
+  add nothing.
 - **icp-cli stops waiting after 5 minutes**, while the canister goes on. For a request of more
   than ~1,300 tokens in all, re-send `run_decision` until `pending` is empty.
 
@@ -189,6 +190,10 @@ with a stored one reads only what was added.
 
 # Limits
 
+- When you replace the gguf by other weights with the same name and size, remove the stored
+  states (`remove_decision_scope`, or the cleanup timer): they are not tied to the weights.
+- Special tokens written in the text, e.g. `<|im_end|>`, are read as such, as in Julia-2's own
+  runtime (Kev-0.8B gets them as plain text). Remove them from untrusted text if that matters.
 - Text only. Pictures, speech and live calls are not supported.
 - 255 options per question; a longer list is an `Err`. See the accuracy above for long lists.
 - The state and the longest question together must fit `--ctx-size`.
