@@ -710,6 +710,8 @@ def test__julia2_state_removed_between_questions(network: str, principal: str) -
         n_done += r["Ok"]["input_tokens"]
         if n_done + 8 >= r["Ok"]["state_tokens"][0] + n_first:
             break
+    else:
+        raise AssertionError("the first question did not reach its last tokens")
     key = r["Ok"]["state_key"][0]
     path = f".canister_cache/{principal}/sessions/{scope}/decision-state-{key}.session"
     removed = call(network, "filesystem_remove", f'(record {{filename = "{path}"}})')

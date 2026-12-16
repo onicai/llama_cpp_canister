@@ -160,8 +160,8 @@ One call stores the message and answers two questions about it:
 icp canister call llama_cpp run_decision_full '(record { state = variant { Text = "Hi, I ordered a pair of running shoes (order 88213) ten days ago. The tracking page has said \"label created\" since the 3rd and nothing has moved." }; questions = vec { record { id = "intent"; kind = variant { choice }; instructions = "What does the customer want?" }; record { id = "late"; kind = variant { noul }; instructions = "Is the parcel late?" } }; options = vec { record { question_id = "intent"; key = "refund"; description = "Money back for the order" }; record { question_id = "intent"; key = "cancel"; description = "Stop the order" }; record { question_id = "intent"; key = "track"; description = "Find out where the parcel is" }; record { question_id = "intent"; key = "other"; description = "Anything else" } } })' -e local
 ```
 
-The reply (shortened): `intent` is `track` with probability 0.987, and `late` is yes with
-probability 0.889.
+The reply (shortened; it also has the probability of every option): `intent` is `track`, with
+probability 0.987 and so a confidence of 0.982, and `late` is yes with probability 0.889.
 
 ```candid
 (variant { Ok = record {
