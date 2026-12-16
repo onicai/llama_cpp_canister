@@ -68,7 +68,7 @@ shasum -a 256 models/onicai/Julia-1.5-GGUF/Julia-1.5-f32.gguf
 The gguf files were made with [scripts/convert_julia_1_5.py](../scripts/convert_julia_1_5.py).
 It adds the model's calibration temperatures and its head length (512) to the config that
 llama.cpp's converter reads, which does not find them in this model otherwise.
-Its Python packages are in `scripts/requirements-convert.txt`.
+Its Python packages are in `scripts/requirements-convert.txt` and need Python 3.12 or newer.
 
 ## Upload the gguf
 
