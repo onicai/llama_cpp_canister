@@ -398,7 +398,7 @@ int main_(int argc, char **argv, std::string principal_id, bool load_model_only,
 
     // ICPP-PATCH: set up (or clear) the decision model state for EVERY load
     // path: load_model, and run_update/run_query with --model.
-    if (model) decision_init(model, pass_store);
+    if (model) decision_init(model, ctx, pass_store);
   } else {
     LOG_INF("%s: reusing the model & context loaded in a previous call\n",
             __func__);

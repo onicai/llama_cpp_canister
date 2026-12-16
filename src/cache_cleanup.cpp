@@ -126,7 +126,7 @@ CandidTypeRecord build_action_record_() {
 // Walks `.canister_cache/<principal>/sessions/` and the scope directories
 // below it (`sessions/<scope>/`, written by run_decision for a caller that
 // passes a scope) with non-recursive directory_iterators, which map 1:1 to
-// the on-disk layout. Pinned kev states (and their stamp & pin files) are
+// the on-disk layout. Pinned decision states (and their stamp & pin files) are
 // skipped while their pin lasts.
 //
 // Age is computed in the host file_clock domain, NEVER mixed with

@@ -286,8 +286,8 @@ type CacheCleanupStatsRecord = record {
   ttl_seconds : nat64;
   max_files_per_run : nat64;
   is_running : bool;
-  max_decision_states : opt nat64; // stored kev decision states per canister (0 = no limit)
-  max_decision_states_per_scope : opt nat64 // stored kev decision states per principal and scope (0 = no limit)
+  max_decision_states : opt nat64; // stored decision states per canister (0 = no limit)
+  max_decision_states_per_scope : opt nat64 // stored decision states per principal and scope (0 = no limit)
 };
 
 type CacheCleanupConfigInput = record {
@@ -350,7 +350,7 @@ type DecisionInputRecord = record {
   // choice: one row per option; score: one row per level, in order (2..10);
   // noul: optional rows with key "true" / "false". description "" = none
   options : vec record { question_id : text; key : text; description : text };
-  // kev: store the caller's states below this sub-directory, e.g. one per end
+  // kev, julia-2: store the caller's states below this sub-directory, e.g. one per end
   // user of a gateway. 1-63 characters of a-z, 0-9 and -. null = no sub-directory
   scope : opt text;
 };
@@ -363,11 +363,11 @@ type DecisionOutputRecord = record {
   probabilities : vec record { question_id : text; key : text; probability : float64 };
   input_tokens : nat64;   // tokens evaluated in THIS call
   pending : vec text;     // question ids not answered yet: re-send the same request
-  // kev models (e.g. Kev-0.8B) store the state per caller, ingesting it over calls:
+  // Kev-0.8B, Julia-2 and Julia-2-Flash store the state per caller, over calls:
   // its size in tokens, and how many are not stored yet (0 = stored). null for laya
   state_tokens : opt nat64;
   state_tokens_remaining : opt nat64;
-  state_key : opt text;     // kev: the name of the stored state (pin_decision_state)
+  state_key : opt text;     // the name of the stored state (pin_decision_state)
   instructions : opt nat64; // the instructions this call used, over all its messages (call context counter)
 };
 type DecisionPinInputRecord = record {

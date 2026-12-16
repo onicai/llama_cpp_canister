@@ -391,8 +391,8 @@ grep -n "params\.n_batch" src/main_.cpp | grep -v "//"   # expect NO output
 
 ### 5. The kev LM-head patch lives in the fork's `build_logits()` (`src/llama-graph.cpp`)
 
-A kev decision model (Kev-0.8B) runs in embeddings mode, where every token is an output,
-and it only reads the embeddings. The fork skips the LM head in that case (`ICPP-PATCH`,
+A kev decision model (Kev-0.8B) and Julia-2 run in embeddings mode, where every token is an
+output, and only their embeddings are read. The fork skips the LM head in that case (`ICPP-PATCH`,
 `|| model.cls_out` in `llm_graph_context::build_logits()`, where upstream already skips it
 for pooled and dense-output embeddings), which makes each question token ~1/3 cheaper:
 1.42 B instead of 2.15 B instructions. Until upgrade 0005 it was a wrapper in
@@ -496,12 +496,13 @@ path to keep in mind:
 with llama-server (CPU, `-dev none`) built from the **same** fork commit (see its module
 docstring). After the upgrade, rebuild llama-server from the new fork commit (Gate 0
 above), POST each model's request to `/v1/systemone`, and replace the `reference` values
-in `MODELS` for Julia-1.5, Laya and Kev. The server keys a score question's levels by index
+in `MODELS` for Julia-1.5, Laya and Kev. Julia-2's come from its own runtime and stay.
+The server keys a score question's levels by index
 (`"0"`, `"1"`, ...); the references key them by the level names in `criteria`. The native
 windows tests need no new values: they compare windows with one pass of the same build.
 
 **Decision checks after the upgrade**, on a local replica: `make test-llm-wasm-prebuilt`
-runs `test/test_decision.py` for Julia-1.5, Laya and Kev-0.8B, including a question too long
+runs `test/test_decision.py` for Julia-1.5, Laya, Kev-0.8B and Julia-2, including a question too long
 for one message (windows of encoder layers) and both `--decision-pass-store` values.
 
 ## Upstream llama.cpp first

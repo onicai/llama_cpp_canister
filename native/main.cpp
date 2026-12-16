@@ -47,6 +47,7 @@ int main() {
   test_files(mockIC);
   test_decision(mockIC);
   test_decision_kev(mockIC);
+  test_decision_julia2(mockIC);
   test_classify(mockIC);
   test_tiny_stories(mockIC);
   test_alternating_sessions(mockIC);

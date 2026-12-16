@@ -172,7 +172,7 @@ def main() -> int:
             # `make test-llm-wasm` locally. IC0502_REPRO_CYCLES sets the soak
             # length (default 5, enough to catch this exact bug -- it trapped in
             # cycle 0; raise to >=50 for a pre-release soak).
-            # Decision models (System One, run_decision): Julia-1.5 and Laya, see
+            # Decision models (System One, run_decision), see
             # docs/README-decision-models.md. DECISION_MODEL selects the per-model
             # budget and reference answers in test/test_decision.py.
             {
@@ -197,6 +197,14 @@ def main() -> int:
                 "wasm_memory_limit": 4026531840,  # 3.75 GiB
                 "topup": 100000000000000,  # 812 MB upload
                 "env": {"DECISION_MODEL": "kev-0.8b"},
+                "test_paths": ["test/test_decision.py"],
+            },
+            {
+                "filename": "models/onicai/Julia-2-GGUF/Julia-2-canister-Q8_0.gguf",
+                "canister_filename": "models/model.gguf",
+                "wasm_memory_limit": 4026531840,  # 3.75 GiB
+                "topup": 100000000000000,  # 812 MB upload
+                "env": {"DECISION_MODEL": "julia-2"},
                 "test_paths": ["test/test_decision.py"],
             },
             # A sequence classifier (run_classify): see docs/README-classifier-models.md.

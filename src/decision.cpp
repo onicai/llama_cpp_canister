@@ -17,6 +17,11 @@
 // only decodes its own tokens on top of it. A later request about the same
 // state reuses the stored one.
 //
+// julia2 (Julia-2, Julia-2-Flash) is not in llama.cpp. It stores the state as
+// kev does, and reads the scores from its own readout at the last token, so a
+// question can be decoded over several calls too (see decode_question). The
+// kev_ / KEV_ names of the stored state cover both.
+//
 // Two canister rules shape the code (see README-contributors-guide.md):
 // - A C++ throw traps the canister. Upstream throws on every invalid input; here
 //   every input check returns an error message instead, and common_json values
@@ -188,6 +193,16 @@ struct decision_context {
   llama_token token_state_end = LLAMA_TOKEN_NULL;
   int32_t n_pointer = 0;
 
+  // julia-2 (Julia-2, Julia-2-Flash): the state is a prefix, as in kev. The
+  // score of option i is output i of the model's readout, at the last token.
+  // llama.cpp does not know this type: `type` is UNKNOWN.
+  bool julia2 = false;
+
+  // the state is a prefix that is stored, and shared by the questions
+  bool stores_state() const {
+    return type == COMMON_DECISION_TYPE_KEV || julia2;
+  }
+
   // laya: the encoder layers, run in windows by a pass that does not fit one
   // step, the head's blocks, and the width of the hidden state between them
   int32_t n_layer_enc = 0;
@@ -212,6 +227,10 @@ std::string decision_meta_str(const llama_model *model,
   return n < 0 ? "" : std::string(buf);
 }
 
+// The decision type in a Julia-2 GGUF (scripts/convert_julia_2.py)
+const char *const JULIA2_TYPE = "supersoniclabs-julia-2";
+const std::string JULIA2_STATE_HEADER = "### State\n";
+
 // The token of a special token's text, LLAMA_TOKEN_NULL if it is not one token
 llama_token single_token(const llama_vocab *vocab, const std::string &text) {
   const std::vector<llama_token> toks =
@@ -223,7 +242,7 @@ llama_token single_token(const llama_vocab *vocab, const std::string &text) {
 // model-specific setup (upstream: server_decision_context::init)
 //
 
-void init(decision_context &d, const llama_model *model,
+void init(decision_context &d, const llama_model *model, llama_context *ctx,
           decision_pass_store pass_store) {
   d = decision_context(); // the model can be reloaded
   d.pass_store = pass_store;
@@ -241,11 +260,13 @@ void init(decision_context &d, const llama_model *model,
       decision_meta_str(model, "general.architecture") + ".decision.";
   const std::string type_name = decision_meta_str(model, prefix + "type");
 
-  if (model_type != COMMON_DECISION_TYPE_LAYA &&
-      model_type != COMMON_DECISION_TYPE_KEV) {
+  d.julia2 = type_name == JULIA2_TYPE;
+
+  if (model_type != COMMON_DECISION_TYPE_LAYA && !d.stores_state()) {
     d.error = "decision model type '" + type_name +
               "' is not supported by llama_cpp_canister (supported: laya, "
-              "e.g. Julia-1 and Laya, and kev, e.g. Kev-0.8B)";
+              "e.g. Julia-1.5 and Laya, kev, e.g. Kev-0.8B, and " +
+              JULIA2_TYPE + ", Julia-2 and Julia-2-Flash)";
     return;
   }
 
@@ -282,7 +303,21 @@ void init(decision_context &d, const llama_model *model,
     d.temperatures[key + prefix_temp.size()] = temp;
   }
 
-  if (model_type == COMMON_DECISION_TYPE_KEV) {
+  d.n_options_max = 255;
+
+  if (d.julia2) {
+    // one output per option code
+    d.n_options_max = llama_model_n_embd_out(model);
+    if (d.n_options_max == (size_t)llama_model_n_embd(model)) {
+      d.error = "decision model has no readout";
+      return;
+    }
+    if (ctx == nullptr) {
+      return; // the load fails
+    }
+    // llama.cpp does this for the decision types it knows
+    llama_set_embeddings(ctx, true);
+  } else if (model_type == COMMON_DECISION_TYPE_KEV) {
     // the hidden state of an option is read at the token that ends it
     d.token_marker = single_token(d.vocab, "<|box_end|>");
     d.token_state_end = single_token(d.vocab, "<|fim_middle|>");
@@ -322,8 +357,6 @@ void init(decision_context &d, const llama_model *model,
       return;
     }
   }
-  d.n_options_max = 255;
-
   std::cout << "llama_cpp: decision_init - decision model '"
             << decision_meta_str(model, "general.name") << "', type "
             << type_name << ", systemone template, " << d.temperatures.size()
@@ -335,7 +368,8 @@ void init(decision_context &d, const llama_model *model,
                           (d.pass_store == decision_pass_store::memory
                                ? "memory"
                                : "file")
-                    : ", pointer head " + std::to_string(d.n_pointer))
+                : d.julia2 ? ", readout of " + std::to_string(d.n_options_max)
+                           : ", pointer head " + std::to_string(d.n_pointer))
             << std::endl;
 }
 
@@ -476,7 +510,10 @@ std::string parse(const decision_context &d, const decision_request &req,
         }
       }
       q.options = {{"false", desc_false}, {"true", desc_true}};
-      q.option_names = {"false", "true"};
+      if (d.julia2) { // the order it was trained with
+        std::swap(q.options[0], q.options[1]);
+      }
+      q.option_names = {q.options[0].key, q.options[1].key};
     }
 
     if (q.options.size() > d.n_options_max) {
@@ -723,6 +760,35 @@ std::string fill_task_kev(const decision_context &d,
   return "";
 }
 
+// The prompt is: "### State\n" state question, where the question starts with
+// "\n\n### Question (". State and question are tokenized apart, as Julia-2's own
+// runtime does for several questions on one state. The state can hold any text,
+// so the question is found by rendering it with an empty state. out_state is
+// the same for every question of a request: it is only filled when empty.
+// Returns an error message, empty on success.
+std::string split_prompt_julia2(const decision_context &d,
+                                const common_json &state,
+                                const decision_question &question,
+                                std::string &out_state,
+                                std::string &out_question) {
+  const std::string empty = render(d, common_json(std::string()), question);
+  if (!string_starts_with(empty, JULIA2_STATE_HEADER)) {
+    return "unexpected layout of the decision prompt";
+  }
+  out_question = empty.substr(JULIA2_STATE_HEADER.size());
+  if (!out_state.empty()) {
+    return "";
+  }
+  const std::string prompt = render(d, state, question);
+  if (out_question.empty() ||
+      !string_starts_with(prompt, JULIA2_STATE_HEADER) ||
+      !string_ends_with(prompt, out_question)) {
+    return "unexpected layout of the decision prompt";
+  }
+  out_state = prompt.substr(0, prompt.size() - out_question.size());
+  return "";
+}
+
 // llama_process for a decode, with the error llama_decode returned for a batch
 // over the context's n_batch: common_batch aborts (a trap) on one, see
 // README-contributors-guide.md, "The next upgrade".
@@ -733,19 +799,20 @@ int32_t decode_batch(llama_context *ctx, common_batch &batch) {
   return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
 }
 
-// Decodes tokens[begin, end) at positions pos0 + i without outputs: the state
-// prefix of kev, which only has to reach the memory. Returns an error message.
-std::string decode_prefix(llama_context *ctx,
-                          const std::vector<llama_token> &tokens, size_t begin,
-                          size_t end) {
+// One forward pass over tokens[begin, end), the first of them at position pos0.
+// With `output`, every token is an output: llama.cpp requires that for an
+// embeddings context (it overrides a partial selection, with a warning).
+// Without, the tokens only reach the memory: the state prefix of kev and
+// julia-2, and the start of a julia-2 question. Returns an error message.
+std::string decode_range(llama_context *ctx,
+                         const std::vector<llama_token> &tokens, size_t begin,
+                         size_t end, llama_pos pos0, bool output) {
   common_batch batch(ctx);
   for (size_t i = begin; i < end; i++) {
-    batch.add(tokens[i], i, 0, false);
+    batch.add(tokens[i], pos0 + (i - begin), 0, output);
   }
   const int32_t rc = decode_batch(ctx, batch);
-  return rc == 0 ? ""
-                 : "llama_process of the state failed with code " +
-                       std::to_string(rc);
+  return rc == 0 ? "" : "llama_process failed with code " + std::to_string(rc);
 }
 
 std::string read_scores(llama_context *ctx, const decision_context &d,
@@ -760,17 +827,22 @@ std::string decode(llama_context *ctx, const decision_context &d,
                    const std::vector<llama_token> &tokens, llama_pos pos0,
                    const std::vector<int32_t> &markers, int32_t column,
                    int32_t pointer, std::vector<float> &scores) {
-  common_batch batch(ctx);
-  for (size_t i = 0; i < tokens.size(); i++) {
-    // every token is an output: llama.cpp requires that for an embeddings
-    // context anyway (it overrides a partial selection, with a warning)
-    batch.add(tokens[i], pos0 + i, 0, true);
+  const std::string error =
+      decode_range(ctx, tokens, 0, tokens.size(), pos0, true);
+  return error.empty() ? read_scores(ctx, d, markers, column, pointer, scores)
+                       : error;
+}
+
+// julia-2: the scores of the options, the first outputs of the readout at token
+// i of the last forward pass. Returns an error message.
+std::string read_readout(llama_context *ctx, int32_t i,
+                         std::vector<float> &scores) {
+  const float *embd = llama_get_embeddings_ith(ctx, i);
+  if (embd == nullptr) {
+    return "failed to get the readout of the question";
   }
-  const int32_t rc = decode_batch(ctx, batch);
-  if (rc != 0) {
-    return "llama_process failed with code " + std::to_string(rc);
-  }
-  return read_scores(ctx, d, markers, column, pointer, scores);
+  std::copy(embd, embd + scores.size(), scores.begin());
+  return "";
 }
 
 // The scores of the last forward pass, read at the option markers (see
@@ -954,7 +1026,7 @@ std::string request_hash(const std::string &model_id,
 }
 
 // FNV-1a over the model, the context's session layout and the state tokens:
-// the name of a stored kev state. The file also holds the tokens, so a
+// the name of a stored state. The file also holds the tokens, so a
 // collision is detected when it is loaded.
 std::string state_hash(const std::string &model_id,
                        const std::vector<llama_token> &state) {
@@ -1109,7 +1181,7 @@ struct kev_progress {
   std::optional<std::string> state_key;
 };
 
-// Replies Ok with the answers so far, what is pending, the progress of a kev
+// Replies Ok with the answers so far, what is pending, the progress of a stored
 // state, and the instructions of the whole call.
 void send_result(IC_API &ic_api,
                  const std::vector<decision_question> &questions,
@@ -1173,7 +1245,7 @@ void send_result(IC_API &ic_api,
 
 // A pending question, ready to decode. laya: the whole prompt, pointer -1;
 // kev: the question suffix after the state prefix, markers and pointer
-// relative to it.
+// relative to it; julia-2: the question suffix.
 struct task {
   const decision_question *q;
   std::vector<llama_token> tokens;
@@ -1189,6 +1261,8 @@ struct embeddings_off {
   explicit embeddings_off(llama_context *c) : ctx(c) {
     llama_set_embeddings(ctx, false);
   }
+  embeddings_off(const embeddings_off &) = delete;
+  embeddings_off &operator=(const embeddings_off &) = delete;
   ~embeddings_off() { llama_set_embeddings(ctx, true); }
 };
 
@@ -1209,10 +1283,12 @@ std::string scores_note(const decision_context &d, const decision_question &q,
   std::ostringstream oss;
   oss.precision(2);
   oss << std::fixed << ", scores [";
-  for (size_t k = 0; k < scores.size(); k++) {
+  const size_t n_max = 20; // a long list would push the rest out of the log
+  for (size_t k = 0; k < std::min(scores.size(), n_max); k++) {
     oss << (k ? ", " : "") << scores[k];
   }
-  oss << "], softmax T=" << get_temperature(d, q);
+  oss << (scores.size() > n_max ? ", ..." : "")
+      << "], softmax T=" << get_temperature(d, q);
   return oss.str();
 }
 
@@ -1534,23 +1610,31 @@ std::string answer_laya(llama_context *ctx, decision_context &d,
   return "";
 }
 
-// A stored kev state is ~20 MB. A principal keeps at most
+// A stored state (kev, julia-2) is ~20 MB. A principal keeps at most
 // max_decision_states_per_scope per scope (and without one), and the canister
 // at most max_decision_states over all principals and scopes (see
 // cache_cleanup.h). Pinned states count toward neither. The prompt-cache
 // cleanup timer, once an operator starts it, also removes unpinned states
 // whose last ingestion (mtime) is older than its TTL.
 
-bool is_state_file(const std::filesystem::path &p) {
+// The files of a stored state, and of a julia-2 question that is decoded over
+// several steps: the state and the question's tokens so far, until it is
+// answered. The second never pushes out the first (see evict_old_states).
+const std::string STATE_PREFIX = "decision-state-";
+const std::string QUESTION_PREFIX = "decision-question-";
+
+bool is_state_file(const std::filesystem::path &p,
+                   const std::string &prefix = STATE_PREFIX) {
   const std::string name = p.filename().string();
-  return string_starts_with(name, "decision-state-") &&
-         string_ends_with(name, ".session");
+  return string_starts_with(name, prefix) && string_ends_with(name, ".session");
 }
 
 // Appends the unpinned stored states in `dir` (not in its sub-directories),
-// other than `keep`, with their mtime.
+// other than `keep`, with their mtime; with QUESTION_PREFIX, the checkpoints of
+// questions instead.
 void collect_unpinned_states(
-    const std::filesystem::path &dir, const std::string &keep, uint64_t now_ns,
+    const std::filesystem::path &dir, const std::string &keep,
+    const std::string &prefix, uint64_t now_ns,
     std::vector<std::pair<std::filesystem::file_time_type, std::string>>
         &states) {
   namespace fs = std::filesystem;
@@ -1558,7 +1642,7 @@ void collect_unpinned_states(
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
        it.increment(ec)) {
     const std::string path = it->path().string();
-    if (!is_state_file(it->path()) || path == keep ||
+    if (!is_state_file(it->path(), prefix) || path == keep ||
         decision_state_pinned(path, now_ns)) {
       continue;
     }
@@ -1586,16 +1670,18 @@ void remove_oldest(
   }
 }
 
-// Makes room for `keep`, a state about to be stored: removes the oldest
-// unpinned states of its directory (by mtime), then the oldest over the whole
+// Makes room for `keep`, a state about to be stored (or the checkpoint of a
+// question with QUESTION_PREFIX, capped apart): removes the oldest unpinned
+// states of its directory (by mtime), then the oldest over the whole
 // canister, so that with `keep` at most max_decision_states_per_scope remain
 // in its directory and max_decision_states in the canister (0 = no limit).
-void evict_old_states(const std::string &keep) {
+void evict_old_states(const std::string &keep, const std::string &prefix) {
   namespace fs = std::filesystem;
   const uint64_t now_ns = IC_API::time();
   std::vector<std::pair<fs::file_time_type, std::string>> states;
   if (g_max_decision_states_per_scope != 0) {
-    collect_unpinned_states(fs::path(keep).parent_path(), keep, now_ns, states);
+    collect_unpinned_states(fs::path(keep).parent_path(), keep, prefix, now_ns,
+                            states);
     remove_oldest(states, g_max_decision_states_per_scope - 1);
   }
 
@@ -1608,13 +1694,13 @@ void evict_old_states(const std::string &keep) {
   for (fs::directory_iterator p(".canister_cache", ec), end; !ec && p != end;
        p.increment(ec)) {
     const fs::path sessions = p->path() / "sessions";
-    collect_unpinned_states(sessions, keep, now_ns, states);
+    collect_unpinned_states(sessions, keep, prefix, now_ns, states);
     std::error_code ec_s;
     for (fs::directory_iterator s(sessions, ec_s); !ec_s && s != end;
          s.increment(ec_s)) {
       std::error_code ec_dir;
       if (s->is_directory(ec_dir) && !ec_dir) {
-        collect_unpinned_states(s->path(), keep, now_ns, states);
+        collect_unpinned_states(s->path(), keep, prefix, now_ns, states);
       }
     }
   }
@@ -1653,6 +1739,11 @@ double kev_rate_estimate(size_t n_kv) {
 // save, ~0.03 to load), with a margin
 const double KEV_SAVE_PER_BYTE = 0.1;
 const double KEV_LOAD_PER_BYTE = 0.05;
+
+// The instructions to save a state, given the bytes of the file it grew from
+double kev_save_cost(uintmax_t bytes) {
+  return KEV_SAVE_PER_BYTE * std::max<double>(bytes, 25.0 * 1024 * 1024);
+}
 
 // Stops a kev step before `max` instructions: it measures the cost per token
 // and keeps room to save the state.
@@ -1708,9 +1799,7 @@ std::string find_stored_prefix(const std::string &path,
   for (fs::directory_iterator it(fs::path(path).parent_path(), ec), end;
        !ec && it != end; it.increment(ec)) {
     const std::string candidate = it->path().string();
-    const std::string name = it->path().filename().string();
-    if (!string_starts_with(name, "decision-state-") ||
-        !string_ends_with(name, ".session") || it->path() == fs::path(path) ||
+    if (!is_state_file(it->path()) || it->path() == fs::path(path) ||
         !prompt_cache_format_is_current(candidate)) {
       continue;
     }
@@ -1725,14 +1814,111 @@ std::string find_stored_prefix(const std::string &path,
   return best;
 }
 
-// kev: ingest the state prefix into a per-principal session file across calls
-// (the checkpoint), then answer questions from that checkpoint. The file is
-// only written while the state is ingested: a question changes the memory, and
-// a recurrent memory cannot be rolled back, so every question after the first
-// one of a call re-loads the checkpoint. Returns an error message.
+std::vector<llama_token> join(std::vector<llama_token> a,
+                              const std::vector<llama_token> &b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+// The size of a file, 0 if it does not exist
+uintmax_t size_or_zero(const std::string &path) {
+  std::error_code ec;
+  const uintmax_t size = std::filesystem::file_size(path, ec);
+  return ec ? 0 : size;
+}
+
+// Stores the memory and the first n tokens, which it holds, at `path`. Returns
+// an error message.
+std::string save_checkpoint(llama_context *ctx, const std::string &path,
+                            const std::vector<llama_token> &tokens, size_t n,
+                            const std::string &what) {
+  const uint64_t i0 = instruction_counter();
+  if (!llama_state_save_file(ctx, path.c_str(), tokens.data(), n)) {
+    return "failed to save the " + what + " to " + path;
+  }
+  prompt_cache_write_format_stamp(path);
+  const uint64_t i1 = instruction_counter();
+  log_line(what + ": saved " + std::to_string(n) + " tokens, " +
+           std::to_string(size_or_zero(path)) + " bytes" +
+           instructions_note(i0, i1, 0));
+  return "";
+}
+
+// julia-2: decodes the rest of one question, from the `done` tokens of `prompt`
+// (the state and the question) that are in the memory, in steps of KEV_STEP
+// tokens while the budget and the instruction limit allow. Reads the scores
+// when it reaches the end; otherwise it stores the checkpoint at `path`, for
+// which it keeps `save_cost` instructions. `done` becomes the tokens
+// decoded so far. Returns an error message.
+std::string decode_question(llama_context *ctx, const std::string &path,
+                            const std::vector<llama_token> &prompt,
+                            size_t n_state, uint64_t budget, double save_cost,
+                            kev_guard &guard, size_t &done, uint64_t &used,
+                            std::vector<float> &scores) {
+  const size_t n = prompt.size();
+  const size_t n_start = done;
+  std::optional<embeddings_off> no_embd; // until the last step
+  while (done < n && (budget == 0 || used < budget)) {
+    // the steps count from the start of the question, as they do for the state
+    size_t end =
+        std::min(n, n_state + ((done - n_state) / KEV_STEP + 1) * KEV_STEP);
+    if (budget > 0 && end - done > budget - used) {
+      if (used > 0) {
+        break; // whole steps: the answer does not depend on the calls
+      }
+      end = done + (size_t)(budget - used);
+    }
+    const bool last = end == n;
+    if (!guard.fits(1.05 * (end - done) * guard.per_token(end) +
+                    (last ? 0.0 : save_cost))) {
+      break;
+    }
+    const uint64_t i0 = instruction_counter();
+    std::string error;
+    if (last) {
+      no_embd.reset();
+      error = decode_range(ctx, prompt, done, end, done, true);
+      if (error.empty()) {
+        error = read_readout(ctx, end - done - 1, scores);
+      }
+    } else {
+      if (!no_embd) no_embd.emplace(ctx);
+      error = decode_range(ctx, prompt, done, end, done, false);
+    }
+    const uint64_t i1 = instruction_counter();
+    if (!error.empty()) {
+      return error;
+    }
+    log_line("question: tokens " + std::to_string(done - n_state) + ".." +
+             std::to_string(end - n_state) + " of " +
+             std::to_string(n - n_state) +
+             instructions_note(i0, i1, end - done));
+    guard.measured(i0, i1, end - done);
+    used += end - done;
+    done = end;
+  }
+  no_embd.reset();
+  if (done == n || done == n_start) {
+    return "";
+  }
+
+  if (size_or_zero(path) == 0) {
+    evict_old_states(path, QUESTION_PREFIX);
+  }
+  return save_checkpoint(ctx, path, prompt, done, "question");
+}
+
+// kev and julia-2: ingest the state prefix into a per-principal session file
+// across calls (the checkpoint), then answer questions from that checkpoint.
+// The file is only written while the state is ingested: a question changes the
+// memory, and a recurrent memory cannot be rolled back, so every question
+// after the first one of a call re-loads the checkpoint.
+// julia-2: a question that does not fit one call has a checkpoint of its own,
+// at question_path, until it is answered. Returns an error message.
 std::string answer_kev(llama_context *ctx, const decision_context &d,
                        const std::string &principal_id,
                        const std::string &scope, const std::string &model_id,
+                       const std::string &question_path,
                        const std::vector<llama_token> &state,
                        const std::vector<task> &tasks, uint64_t budget,
                        uint64_t max_instructions,
@@ -1743,8 +1929,8 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
   const std::string state_key = state_hash(model_id, state);
   std::string path, path_error;
   if (!get_canister_path_session(
-          scoped(scope, "decision-state-" + state_key + ".session"),
-          principal_id, path, path_error)) {
+          scoped(scope, STATE_PREFIX + state_key + ".session"), principal_id,
+          path, path_error)) {
     return path_error;
   }
   llama_memory_t mem = llama_get_memory(ctx);
@@ -1758,18 +1944,19 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
     log_line(stale_msg);
   }
   llama_memory_clear(mem, true);
-  // Loads a stored state into the memory; true if it holds the start of this
-  // state (then n_cached is its length)
+  // Loads a stored state into the memory; true if it holds the start of `want`
+  // (then n_cached is its length)
   size_t n_cached = 0;
-  auto load = [&](const std::string &file) {
+  auto load = [&](const std::string &file,
+                  const std::vector<llama_token> &want) {
     std::vector<llama_token> stored(llama_n_ctx(ctx));
     size_t n_stored = 0;
     const uint64_t i0 = instruction_counter();
     const bool ok =
         llama_state_load_file(ctx, file.c_str(), stored.data(), stored.size(),
                               &n_stored) &&
-        n_stored <= n_state &&
-        std::equal(stored.begin(), stored.begin() + n_stored, state.begin());
+        n_stored <= want.size() &&
+        std::equal(stored.begin(), stored.begin() + n_stored, want.begin());
     const uint64_t i1 = instruction_counter();
     if (!ok) {
       llama_memory_clear(mem, true);
@@ -1777,14 +1964,35 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
     }
     n_cached = n_stored;
     log_line("state: loaded " + std::to_string(n_cached) + "/" +
-             std::to_string(n_state) + " tokens from " + file +
+             std::to_string(want.size()) + " tokens from " + file +
              instructions_note(i0, i1, 0));
     return true;
   };
+
+  // --- julia-2: a question that an earlier call decoded in part goes on from
+  //     its own checkpoint, which holds the state too
+  size_t n_resumed = 0; // tokens of the state and the question, 0 = none
+  std::error_code ec_question;
+  if (d.julia2 && !tasks.empty() &&
+      std::filesystem::exists(question_path, ec_question)) {
+    if (!prompt_cache_discard_if_stale(question_path, stale_msg) &&
+        load(question_path, join(state, tasks.front().tokens)) &&
+        n_cached > n_state &&
+        n_cached < n_state + tasks.front().tokens.size()) {
+      n_resumed = n_cached;
+      n_cached = n_state;
+    } else {
+      remove_decision_state(question_path);
+      llama_memory_clear(mem, true);
+      n_cached = 0;
+      log_line("question: discarded " + question_path + "; starting over");
+    }
+  }
   std::string loaded; // the file the memory was loaded from, if any
   std::error_code ec_size;
-  if (std::filesystem::file_size(path, ec_size) > 0 && !ec_size) {
-    if (load(path)) {
+  if (n_resumed == 0 && std::filesystem::file_size(path, ec_size) > 0 &&
+      !ec_size) {
+    if (load(path, state)) {
       loaded = path;
     } else {
       remove_decision_state(path);
@@ -1792,11 +2000,11 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
                ", it does not hold this state; starting over");
     }
   }
-  const bool new_file = loaded.empty();
+  const bool new_file = loaded.empty() && n_resumed == 0;
   if (new_file) {
     // a grown state continues from the stored state it starts with
     const std::string prefix = find_stored_prefix(path, state);
-    if (!prefix.empty() && load(prefix)) {
+    if (!prefix.empty() && load(prefix, state)) {
       loaded = prefix;
       log_line("state: continues the stored state " + prefix);
     }
@@ -1804,16 +2012,11 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
 
   // --- ingest the rest of the state, in steps of KEV_STEP tokens, while the
   //     token budget and the instruction limit allow (the save included)
-  std::error_code ec_bytes;
-  const uintmax_t stored_bytes =
-      loaded.empty() ? 0 : std::filesystem::file_size(loaded, ec_bytes);
-  const double save_cost =
-      KEV_SAVE_PER_BYTE *
-      std::max<double>(ec_bytes ? 0 : stored_bytes, 25.0 * 1024 * 1024);
+  const double save_cost = kev_save_cost(size_or_zero(loaded));
   uint64_t used = 0;
   if (n_cached < n_state) {
     if (new_file) {
-      evict_old_states(path);
+      evict_old_states(path, STATE_PREFIX);
     }
     const size_t n_start = n_cached;
     {
@@ -1827,7 +2030,8 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
           break;
         }
         const uint64_t i0 = instruction_counter();
-        const std::string error = decode_prefix(ctx, state, n_cached, end);
+        const std::string error =
+            decode_range(ctx, state, n_cached, end, n_cached, false);
         const uint64_t i1 = instruction_counter();
         if (!error.empty()) {
           return error;
@@ -1846,20 +2050,19 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
              std::to_string(n_cached) + " of " + std::to_string(n_state) +
              " tokens stored): use a smaller state or a smaller --ctx-size";
     }
-    const uint64_t i0 = instruction_counter();
-    if (!llama_state_save_file(ctx, path.c_str(), state.data(), n_cached)) {
-      return "failed to save the state to " + path;
+    const std::string error =
+        save_checkpoint(ctx, path, state, n_cached, "state");
+    if (!error.empty()) {
+      return error;
     }
-    prompt_cache_write_format_stamp(path);
-    const uint64_t i1 = instruction_counter();
-    std::error_code ec;
-    log_line("state: saved " + std::to_string(n_cached) + " tokens, " +
-             std::to_string(std::filesystem::file_size(path, ec)) + " bytes" +
-             instructions_note(i0, i1, 0));
   }
   progress.n_state = n_state;
   progress.n_remaining = n_state - n_cached;
-  progress.state_key = state_key;
+  // a question can go on from its own checkpoint after its state was removed:
+  // then there is no stored state to name
+  if (size_or_zero(path) > 0) {
+    progress.state_key = state_key;
+  }
   input_tokens = used;
   if (n_cached < n_state) {
     for (const auto &t : tasks) {
@@ -1871,12 +2074,67 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
   // --- answer questions from the checkpoint while they fit the budget and
   //     the instruction limit (a question is a few % dearer per token: every
   //     token is an output)
-  std::error_code ec_file;
-  const double reload_cost =
-      KEV_LOAD_PER_BYTE * std::filesystem::file_size(path, ec_file);
+  const double reload_cost = KEV_LOAD_PER_BYTE * size_or_zero(path);
+  // julia-2: the checkpoint of a question holds the state and more
+  const double question_save_cost =
+      kev_save_cost(std::max(size_or_zero(question_path), size_or_zero(path)));
   bool at_checkpoint = true;
+  const auto reload = [&]() {
+    llama_memory_clear(mem, true);
+    return load(path, state) && n_cached == n_state;
+  };
+  const auto answer = [&](const task &t, uint64_t i0, uint64_t n_evaluated,
+                          const std::vector<float> &scores) {
+    const uint64_t n = t.tokens.size();
+    log_line(t.q->id + ": " + std::to_string(n) + " tokens after the state" +
+             instructions_note(i0, instruction_counter(), n_evaluated) +
+             scores_note(d, *t.q, scores));
+    answers[t.q->id] = format_answer(d, *t.q, scores);
+    log_line(describe(answers[t.q->id], n));
+  };
   for (const auto &t : tasks) {
     const uint64_t n = t.tokens.size();
+    if (d.julia2) {
+      if (!pending.empty() || (budget > 0 && used >= budget)) {
+        pending.push_back(t.q->id);
+        continue;
+      }
+      size_t done = n_resumed > 0 ? n_resumed : n_state;
+      n_resumed = 0;
+      // not worth it without room for a first step of the question; when the
+      // state is gone, the next call stores it again
+      if (!at_checkpoint &&
+          (!guard.fits(reload_cost + question_save_cost +
+                       1.05 * KEV_STEP * guard.per_token(n_state + KEV_STEP)) ||
+           !reload())) {
+        pending.push_back(t.q->id);
+        continue;
+      }
+      at_checkpoint = false;
+      std::vector<float> scores(t.q->options.size());
+      const uint64_t used_before = used;
+      const uint64_t i0 = instruction_counter();
+      const std::vector<llama_token> prompt = join(state, t.tokens);
+      const std::string error =
+          decode_question(ctx, question_path, prompt, n_state, budget,
+                          question_save_cost, guard, done, used, scores);
+      if (!error.empty()) {
+        return "questions." + t.q->id + ": " + error;
+      }
+      if (done < prompt.size()) {
+        if (used == 0) {
+          return "questions." + t.q->id + ": the stored state of " +
+                 std::to_string(n_state) +
+                 " tokens leaves no room for a question within one update "
+                 "call: use a smaller state or a smaller --ctx-size";
+        }
+        pending.push_back(t.q->id);
+        continue;
+      }
+      remove_decision_state(question_path);
+      answer(t, i0, used - used_before, scores);
+      continue;
+    }
     const double cost = (at_checkpoint ? 0.0 : reload_cost) +
                         1.05 * n * guard.per_token(n_state + n);
     if (pending.empty() && used == 0 && !guard.fits(cost)) {
@@ -1890,19 +2148,8 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
       pending.push_back(t.q->id);
       continue;
     }
-    if (!at_checkpoint) {
-      const uint64_t i0 = instruction_counter();
-      llama_memory_clear(mem, true);
-      std::vector<llama_token> stored(n_state);
-      size_t n_stored = 0;
-      if (!llama_state_load_file(ctx, path.c_str(), stored.data(),
-                                 stored.size(), &n_stored) ||
-          n_stored != n_state) {
-        return "failed to re-load the stored state from " + path;
-      }
-      const uint64_t i1 = instruction_counter();
-      log_line("state: re-loaded the checkpoint" +
-               instructions_note(i0, i1, 0));
+    if (!at_checkpoint && !reload()) {
+      return "failed to re-load the stored state from " + path;
     }
     std::vector<float> scores;
     const uint64_t i0 = instruction_counter();
@@ -1914,11 +2161,8 @@ std::string answer_kev(llama_context *ctx, const decision_context &d,
     }
     at_checkpoint = false;
     guard.measured(i0, i1, n);
-    log_line(t.q->id + ": " + std::to_string(n) + " tokens after the state" +
-             instructions_note(i0, i1, n) + scores_note(d, *t.q, scores));
-    answers[t.q->id] = format_answer(d, *t.q, scores);
     used += n;
-    log_line(describe(answers[t.q->id], n));
+    answer(t, i0, n, scores);
   }
   input_tokens = used;
   return "";
@@ -1948,8 +2192,9 @@ bool take_decision_args(int &argc, char **argv, decision_pass_store &store,
   return true;
 }
 
-void decision_init(const llama_model *model, decision_pass_store store) {
-  init(g_decision, model, store);
+void decision_init(const llama_model *model, llama_context *ctx,
+                   decision_pass_store store) {
+  init(g_decision, model, ctx, store);
 }
 
 void decision_reset() { g_decision = decision_context(); }
@@ -2004,6 +2249,9 @@ struct decision_step {
   uint64_t windows = 0; // laya: the windows run, a head alone included
   std::vector<std::string> pending;
   kev_progress progress;
+  // kev, julia-2: the tokens of the state and of the questions that were
+  // pending when the step began
+  uint64_t request_tokens = 0;
 };
 
 // The instruction limits of one step's message: the kev and laya guards'.
@@ -2046,13 +2294,17 @@ decision_step run_decision_step(const decision_request &req,
   if (!r.error.empty()) return r;
 
   // --- answers of earlier calls of this request
-  std::string path, pass_path, path_error;
+  std::string path, pass_path, question_path, path_error;
   const std::string model_id = model_identity(llama_get_model(ctx));
-  const std::string name = "decision-" + request_hash(model_id, req);
+  const std::string hash = request_hash(model_id, req);
+  const std::string name = "decision-" + hash;
   if (!get_canister_path_session(scoped(scope, name + ".json"), principal_id,
                                  path, path_error) ||
       !get_canister_path_session(scoped(scope, name + ".pass"), principal_id,
-                                 pass_path, path_error)) {
+                                 pass_path, path_error) ||
+      !get_canister_path_session(
+          scoped(scope, QUESTION_PREFIX + hash + ".session"), principal_id,
+          question_path, path_error)) {
     r.error = path_error;
     return r;
   }
@@ -2073,27 +2325,44 @@ decision_step run_decision_step(const decision_request &req,
   //     question never discards the work of this call.
   const uint64_t budget = max_tokens_update; // 0 = no limit
   const bool kev = d.type == COMMON_DECISION_TYPE_KEV;
+  const bool stores_state = d.stores_state();
   // kev: the state prefix, decoded over calls; laya: the whole prompt
   const uint64_t n_tokens_max =
       kev ? llama_n_ubatch(ctx)
           : std::min(llama_n_ubatch(ctx), llama_n_ctx(ctx));
-  if (kev && (llama_n_seq_max(ctx) != 1 || llama_n_rs_seq(ctx) != 0)) {
-    r.error = "a kev decision model needs one sequence: load it "
+  if (stores_state && (llama_n_seq_max(ctx) != 1 || llama_n_rs_seq(ctx) != 0)) {
+    r.error = std::string("a ") + (kev ? "kev" : "Julia-2") +
+              " decision model needs one sequence: load it "
               "without --parallel / --kv-unified options";
     return r;
   }
-  std::vector<llama_token> state_tokens; // kev
+  if (d.julia2 && llama_n_batch(ctx) < KEV_STEP) {
+    r.error = "a Julia-2 decision model needs a --batch-size of at least " +
+              std::to_string(KEV_STEP);
+    return r;
+  }
+  std::vector<llama_token> state_tokens; // kev, julia-2
+  std::string state_text;                // julia-2
   std::vector<task> tasks;
   for (const auto &q : questions) {
     if (answers.count(q.id)) {
       continue;
     }
-    task t{&q,
-           common_tokenize(d.vocab, render(d, state_json, q), false, true),
-           {}};
+    task t{&q, {}, {}};
     std::string layout_error;
-    if (kev) {
+    if (d.julia2) {
+      // no option markers: the scores are read at the last token
+      std::string question_text;
+      layout_error =
+          split_prompt_julia2(d, state_json, q, state_text, question_text);
+      if (state_tokens.empty()) {
+        state_tokens = common_tokenize(d.vocab, state_text, false, true);
+      }
+      t.tokens = common_tokenize(d.vocab, question_text, false, true);
+    } else if (kev) {
       size_t state_end = 0;
+      t.tokens =
+          common_tokenize(d.vocab, render(d, state_json, q), false, true);
       layout_error =
           fill_task_kev(d, t.tokens, q, t.markers, t.pointer, state_end);
       if (layout_error.empty()) {
@@ -2112,6 +2381,8 @@ decision_step run_decision_step(const decision_request &req,
         t.pointer -= state_end;
       }
     } else {
+      t.tokens =
+          common_tokenize(d.vocab, render(d, state_json, q), false, true);
       layout_error = fill_task_laya(d, t.tokens, q, t.markers);
     }
     if (!layout_error.empty()) {
@@ -2119,13 +2390,17 @@ decision_step run_decision_step(const decision_request &req,
       return r;
     }
     const uint64_t n = t.tokens.size();
-    if (kev && state_tokens.size() + n > llama_n_ctx(ctx)) {
+    if (stores_state && state_tokens.size() + n > llama_n_ctx(ctx)) {
       r.error = "questions." + q.id + ": the state (" +
                 std::to_string(state_tokens.size()) +
                 " tokens) and the question (" + std::to_string(n) +
                 " tokens) are more than the loaded --ctx-size (" +
                 std::to_string(llama_n_ctx(ctx)) + ")";
       return r;
+    }
+    if (d.julia2) { // its tokens are decoded over calls, as the state's
+      tasks.push_back(std::move(t));
+      continue;
     }
     if (n > n_tokens_max) {
       r.error = "questions." + q.id + ": the prompt has " + std::to_string(n) +
@@ -2146,19 +2421,27 @@ decision_step run_decision_step(const decision_request &req,
     tasks.push_back(std::move(t));
   }
 
+  if (stores_state) {
+    r.request_tokens = state_tokens.size();
+    for (const auto &t : tasks) {
+      r.request_tokens += t.tokens.size();
+    }
+  }
+
   // --- answer the pending questions, in request order, while they fit this
   //     call's token budget; the rest is answered by the next call
   uint64_t &input_tokens = r.input_tokens;
   std::vector<std::string> &pending = r.pending;
   kev_progress &progress = r.progress;
   const std::string answer_error =
-      !kev ? answer_laya(ctx, d, pass_path, tasks, budget, limits.laya_max,
-                         answers, pending, input_tokens, r.layer_tokens,
-                         r.windows)
-      : tasks.empty() ? ""
-                      : answer_kev(ctx, d, principal_id, scope, model_id,
-                                   state_tokens, tasks, budget, limits.kev_max,
-                                   answers, pending, input_tokens, progress);
+      !stores_state ? answer_laya(ctx, d, pass_path, tasks, budget,
+                                  limits.laya_max, answers, pending,
+                                  input_tokens, r.layer_tokens, r.windows)
+      : tasks.empty()
+          ? ""
+          : answer_kev(ctx, d, principal_id, scope, model_id, question_path,
+                       state_tokens, tasks, budget, limits.kev_max, answers,
+                       pending, input_tokens, progress);
   if (!answer_error.empty()) {
     r.error = answer_error;
     return r;
@@ -2234,6 +2517,7 @@ static IC_Async run_decision_full_async() {
   uint64_t input_tokens = 0;
   uint64_t layer_tokens = 0;
   uint32_t steps = 0;
+  uint64_t max_tokens = 0; // kev, julia-2: see below
   decision_step r;
   while (true) {
     const uint64_t i0 = instruction_counter();
@@ -2252,6 +2536,16 @@ static IC_Async run_decision_full_async() {
       r.error = "run_decision_full: question " + r.pending.front() +
                 " needs more instructions than a step after a yield has; "
                 "answer it with run_decision";
+      break;
+    }
+    // Calls running side by side can evict each other's stored state or
+    // question over and over, when more of them run than the caps allow. This
+    // call then stops after twice the tokens it needs, with the rest pending.
+    if (steps == 1) max_tokens = 2 * r.request_tokens;
+    if (max_tokens > 0 && input_tokens >= max_tokens) {
+      log_line("full: stopped after " + std::to_string(input_tokens) +
+               " tokens, twice what the request needs: other calls keep "
+               "removing its stored state or question");
       break;
     }
     // Commit this step and continue in a new message. On an error (the
@@ -2394,7 +2688,7 @@ void pin_decision_state() {
     send_error(ic_api, key_error);
     return;
   }
-  const std::string state = dir + "/decision-state-" + state_key + ".session";
+  const std::string state = dir + "/" + STATE_PREFIX + state_key + ".session";
   std::error_code ec;
   if (!std::filesystem::exists(state, ec)) {
     send_error(ic_api, "no stored state " + state_key +
@@ -2432,7 +2726,7 @@ void unpin_decision_state() {
     send_error(ic_api, key_error);
     return;
   }
-  const std::string state = dir + "/decision-state-" + state_key + ".session";
+  const std::string state = dir + "/" + STATE_PREFIX + state_key + ".session";
   std::error_code ec;
   if (std::filesystem::remove(pin_path(state), ec)) {
     log_line("state: unpinned " + state);

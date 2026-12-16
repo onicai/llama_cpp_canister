@@ -149,7 +149,9 @@ context.
 - **Not good:** fine distinctions where the top two options are close. A long input
   works, but every question pays for all of its tokens: for a long state asked many
   questions, [Kev-0.8B](README-decision-model-kev-0.8b.md) stores the state once and
-  every question then costs only its own tokens.
+  every question then costs only its own tokens. So does
+  [Julia-2](README-decision-model-julia-2.md), with up to 255 options per question and
+  questions of any length that fits its context; a token costs ~6x more than here.
 - **State format matters.** For the PR's refund message, Julia-1.5 answers `refund` with
   0.99 when the state is the PR's JSON object, but with only 0.49 (`other`: 0.41) when the
   same sentence is sent as plain text. Test your state format.

@@ -7,12 +7,15 @@ request and reference answers apply (see MODELS):
     DECISION_MODEL=julia-1.5 (default)  onicai/Julia-1.5-GGUF  Julia-1.5-f32.gguf
     DECISION_MODEL=laya                 ggml-org/Laya-GGUF     Laya-Q8_0.gguf
     DECISION_MODEL=kev-0.8b             ggml-org/Kev-0.8B-GGUF Kev-0.8B-Q8_0.gguf
+    DECISION_MODEL=julia-2              onicai/Julia-2-GGUF    Julia-2-canister-Q8_0.gguf
 
 Requests and replies are encoded/decoded with icp-py-core (icp_candid), so the
 reply is checked structurally, and by an encoder independent of icpp-pro.
 
 The reference answers come from llama-server (CPU, `-dev none`) built from the
 same llama_cpp_onicai_fork commit, POST /v1/systemone with the same request.
+Julia-2's come from its own runtime (PyTorch, float32): llama-server does not know
+the canister's GGUF.
 A decision model's probabilities move with kernel rounding, so:
 - a choice question whose reference top probability is >= CLEAR must get the
   same choice;
@@ -231,6 +234,33 @@ MODELS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# Julia-2 stores the state as Kev does, and splits long questions over calls
+JULIA2_REFERENCE = {
+    "intent": {"refund": 0.012, "cancel": 0.0568, "track": 0.8946, "other": 0.0366},
+    "urgent": {"true": 0.4712},
+    "mood": {"calm": 0.0113, "annoyed": 0.794, "angry": 0.1947},
+    "team": {
+        "billing": 0.0114,
+        "shipping": 0.9157,
+        "technical": 0.008,
+        "sales": 0.0649,
+    },
+}
+JULIA2_SHOES = 0.9501  # the answer to the question with the PRODUCTS
+MODELS["julia-2"] = {
+    **MODELS["kev-0.8b"],
+    "reference": JULIA2_REFERENCE,
+}
+
+# 60 options, more than the 20 of Julia-1.5 and the 52 of llama-server's label types
+PRODUCTS = (
+    "laptop phone tablet camera headphones speaker monitor keyboard mouse printer router "
+    "charger battery sofa table chair lamp mattress pillow blanket curtain carpet mirror "
+    "kettle toaster blender oven fridge freezer dishwasher vacuum iron shirt jacket coat "
+    "dress skirt trousers socks hat scarf gloves belt sandals boots watch ring necklace "
+    "perfume shampoo soap book toy puzzle bicycle helmet tent backpack suitcase shoes"
+).split()
+
 DecisionKind = Types.Variant(
     {"choice": Types.Null, "score": Types.Null, "noul": Types.Null}
 )
@@ -302,6 +332,14 @@ def model() -> Dict[str, Any]:
 
 def is_kev() -> bool:
     return os.environ.get("DECISION_MODEL", "julia-1.5").startswith("kev")
+
+
+def is_julia2() -> bool:
+    return os.environ.get("DECISION_MODEL", "julia-1.5").startswith("julia-2")
+
+
+def stores_state() -> bool:
+    return is_kev() or is_julia2()
 
 
 def flat(state: Any, questions: Dict[str, Any]) -> Dict[str, Any]:
@@ -464,7 +502,7 @@ def test__question_over_the_budget(network: str) -> None:
     """kev: a question over the budget is an error. laya: a pass over the
     budget runs in windows of encoder layers over several calls, and gets the
     same probabilities as one pass; only a question over the budget in one
-    encoder layer is an error."""
+    encoder layer is an error. julia-2: the question is decoded over calls."""
     request = flat(model()["state"], {"intent": model()["questions"]["intent"]})
     if is_kev():
         set_budget(network, 10)
@@ -474,6 +512,14 @@ def test__question_over_the_budget(network: str) -> None:
             and "more than one update call can evaluate (max_tokens_update = 10)"
             in r["Err"]["Other"]
         ), r
+        return
+    if is_julia2():
+        set_budget(network, 8)
+        # its own stored state: a later test stores this one from scratch
+        request["scope"] = [f"overbudget{int(time.time())}"]
+        replies = decide_all(network, request)
+        assert all(0 < x["input_tokens"] <= 8 for x in replies), replies
+        assert replies[-1]["answers"][0]["choice"] == "track", replies[-1]
         return
     set_budget(network, 1)
     r = decide(network, request)
@@ -511,7 +557,7 @@ def test__decisions_match_llama_server(network: str) -> None:
         f"\n{len(replies)} calls, input_tokens per call: {[r['input_tokens'] for r in replies]}"
     )
     remaining = [r["state_tokens_remaining"] for r in replies]
-    if is_kev():
+    if stores_state():
         # the state is ingested over several calls, then stored
         print(f"state_tokens_remaining per call: {remaining}")
         assert len(set(r["state_tokens"][0] for r in replies)) == 1
@@ -549,23 +595,23 @@ def test__decisions_match_llama_server(network: str) -> None:
 
 def test__kev_reuses_the_stored_state(network: str) -> None:
     """A new request about the same state does not ingest it again."""
-    if not is_kev():
+    if not stores_state():
         return
     m = model()
     set_budget(network, m["budget"])
     request = flat(m["state"], {"intent": m["questions"]["intent"]})
-    r = decide(network, request)
-    assert "Ok" in r, r
-    ok = r["Ok"]
-    assert ok["state_tokens_remaining"] == [0], ok
-    assert ok["pending"] == [] and len(ok["answers"]) == 1, ok
+    replies = decide_all(network, request)
+    assert all(r["state_tokens_remaining"] == [0] for r in replies), replies
+    assert len(replies[-1]["answers"]) == 1, replies
+    assert is_julia2() or len(replies) == 1, replies
     # only the question's own tokens were evaluated
-    assert 0 < ok["input_tokens"] < ok["state_tokens"][0], ok
+    n_evaluated = sum(r["input_tokens"] for r in replies)
+    assert 0 < n_evaluated < replies[-1]["state_tokens"][0], replies
 
 
 def test__kev_grown_state_continues_from_the_stored_one(network: str) -> None:
     """A state with new data appended ingests only the new tokens."""
-    if not is_kev():
+    if not stores_state():
         return
     m = model()
     set_budget(network, m["budget"])
@@ -616,9 +662,29 @@ def set_cleanup_ttl(network: str, seconds: int) -> None:
     assert "Ok" in response, response
 
 
+def test__julia2_more_options_than_other_models(network: str) -> None:
+    """60 options, the right one last: a question of ~300 tokens, decoded over
+    many steps of one call."""
+    if not is_julia2():
+        return
+    set_budget(network, 0)
+    question = {
+        "type": "choice",
+        "instructions": "Which product was ordered?",
+        "criteria": {p: None for p in PRODUCTS},
+    }
+    request = flat(model()["state"], {"product": question})
+    r = decide(network, request, method="run_decision_full")
+    assert "Ok" in r and r["Ok"]["pending"] == [], r
+    assert r["Ok"]["answers"][0]["choice"] == "shoes", r
+    got = probabilities(r["Ok"])["product"]
+    assert len(got) == 60 and abs(sum(got.values()) - 1.0) < 1e-6
+    assert abs(got["shoes"] - JULIA2_SHOES) <= model()["tolerance"], got["shoes"]
+
+
 def test__kev_scopes_keep_separate_states(network: str) -> None:
     """A caller (e.g. a gateway) keeps one set of stored states per scope."""
-    if not is_kev():
+    if not stores_state():
         return
     set_budget(network, 0)
     r = decide(network, short_request("../x"))
@@ -641,7 +707,7 @@ def test__kev_scopes_keep_separate_states(network: str) -> None:
 
 
 def test__kev_pinned_state_survives_the_cleanup(network: str) -> None:
-    if not is_kev():
+    if not stores_state():
         return
     set_budget(network, 0)
     key = decide_all(network, short_request("scope-a"))[-1]["state_key"][0]
@@ -676,7 +742,7 @@ def test__kev_pinned_state_survives_the_cleanup(network: str) -> None:
 
 
 def test__kev_remove_decision_scope(network: str) -> None:
-    if not is_kev():
+    if not stores_state():
         return
     set_budget(network, 0)
     decide_all(network, short_request("scope-a"))
@@ -693,7 +759,7 @@ def test__reset_budget(network: str) -> None:
 def test__run_decision_full_equals_loop(network: str) -> None:
     """One run_decision_full call answers what the run_decision loop answers."""
     m = model()
-    set_budget(network, 0 if is_kev() else m["budget"])
+    set_budget(network, 0 if stores_state() else m["budget"])
     request = flat(m["state"], m["questions"])
     request["scope"] = [f"loop{int(time.time())}"]
     looped = decide_all(network, request)[-1]
@@ -724,7 +790,7 @@ def test__no_budget_never_traps(network: str) -> None:
     request["scope"] = [f"nocap{int(time.time())}"]
     looped = decide_all(network, request)[-1]
 
-    set_budget(network, 0 if is_kev() else m["budget"])
+    set_budget(network, 0 if stores_state() else m["budget"])
     request["scope"] = [f"budget{int(time.time())}"]
     budgeted = decide_all(network, request)[-1]
     assert probabilities(looped) == probabilities(budgeted)
@@ -736,7 +802,7 @@ def test__no_budget_never_traps(network: str) -> None:
     assert "Ok" in r, r
     assert probabilities(r["Ok"]) == probabilities(budgeted)
 
-    if not is_kev():
+    if not stores_state():
         # a question too long for one message (Julia-1.5: ~150 tokens, Laya: ~35)
         request = long_request(f"long{int(time.time())}")
         r = decide(network, request, method="run_decision_full")
@@ -808,8 +874,9 @@ def test__two_callers_keep_their_own_passes(
     network: str, identity_non_controller: Dict[str, str]
 ) -> None:
     """File store (the default): the passes of two callers over the same
-    request run in windows side by side, each continuing its own."""
-    if is_kev():
+    request run side by side, each continuing its own: windows of layers
+    (laya), or the state and a question over several calls (julia-2)."""
+    if stores_state() and not is_julia2():
         return
     m = model()
     request = flat(m["state"], {"intent": m["questions"]["intent"]})
@@ -840,9 +907,9 @@ def test__two_callers_keep_their_own_passes(
 
 def test__memory_pass_store(network: str) -> None:
     """--decision-pass-store memory: the same answers as the file store, for
-    the windowed loop and run_decision_full. kev ignores the option."""
+    the windowed loop and run_decision_full. kev and julia-2 ignore the option."""
     m = model()
-    if is_kev():
+    if stores_state():
         assert "Model succesfully loaded into memory." in load(
             network, '; "--decision-pass-store"; "memory"'
         )

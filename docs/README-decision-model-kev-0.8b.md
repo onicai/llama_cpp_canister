@@ -703,6 +703,9 @@ Option keys with digits and symbols take many tokens. `Which token standard?` wi
 `ICRC-1`, `ICRC-2`, `ERC-20` and `other` needed 27 tokens and was rejected (more than ~22
 per question). `Which request?` with `new listing`, `delisting` and `fee change` took 17.
 
+When the questions do not fit, [Julia-2](README-decision-model-julia-2.md) has the same stored
+state and cost per token, and decodes a long question over several messages.
+
 ## Optional: run the smoke tests
 
 `test/test_decision.py` runs the Kev-0.8B checks against the uploaded model: answers
