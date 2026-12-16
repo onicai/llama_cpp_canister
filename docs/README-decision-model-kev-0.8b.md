@@ -20,9 +20,10 @@ request; bottom, the canister log, with a line per step. The two longer calls ar
 
 # Ingest once, ask many
 
-Julia-1 and Laya read the whole question + options + state in one forward pass, which
-must fit in one update call. Kev is different: it is causal and its prompt starts with
-the state, so the state is a prefix that does not depend on the question.
+Julia-1.5 and Laya read the whole question + options + state in one forward pass, and
+every question pays for all of it. A pass that does not fit one update call runs over
+several, in windows of encoder layers. Kev is different: it is causal and its prompt
+starts with the state, so the state is a prefix that does not depend on the question.
 
 The canister therefore stores the state per caller:
 

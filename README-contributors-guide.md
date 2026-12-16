@@ -408,7 +408,7 @@ A lost patch fails the Kev-0.8B QA iteration: its 20-token `team` question then 
 
 ### 6. The laya layer-window patch lives in the fork's ModernBERT graph
 
-A Julia-1 or Laya question that does not fit one update call runs in windows of encoder
+A Julia-1.5 or Laya question that does not fit one update call runs in windows of encoder
 layers over several calls (`answer_laya` in `src/decision.cpp`, see
 [docs/README-decision-models.md](docs/README-decision-models.md#long-questions-windows-of-encoder-layers)).
 Upstream has no API that starts or stops a forward pass at a layer, so the fork adds
@@ -438,7 +438,7 @@ grep -n "layer_window\|decision_type" src/llama_cpp_onicai_fork/src/*.cpp src/ll
 ```
 
 A lost or broken patch fails `make test-llm-native`: the `test_decision` windows tests
-check that every split point of a Julia-1 question gives the same probabilities as one
+check that every split point of a Julia-1.5 question gives the same probabilities as one
 pass, bit for bit.
 
 ## The next upgrade (from b13298)
@@ -496,12 +496,12 @@ path to keep in mind:
 with llama-server (CPU, `-dev none`) built from the **same** fork commit (see its module
 docstring). After the upgrade, rebuild llama-server from the new fork commit (Gate 0
 above), POST each model's request to `/v1/systemone`, and replace the `reference` values
-in `MODELS` for Julia-1, Laya and Kev. The server keys a score question's levels by index
+in `MODELS` for Julia-1.5, Laya and Kev. The server keys a score question's levels by index
 (`"0"`, `"1"`, ...); the references key them by the level names in `criteria`. The native
 windows tests need no new values: they compare windows with one pass of the same build.
 
 **Decision checks after the upgrade**, on a local replica: `make test-llm-wasm-prebuilt`
-runs `test/test_decision.py` for Julia-1, Laya and Kev-0.8B, including a question too long
+runs `test/test_decision.py` for Julia-1.5, Laya and Kev-0.8B, including a question too long
 for one message (windows of encoder layers) and both `--decision-pass-store` values.
 
 ## Upstream llama.cpp first
