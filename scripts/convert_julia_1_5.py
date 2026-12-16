@@ -3,8 +3,8 @@
 llama.cpp's convert_hf_to_gguf.py reads the calibration temperatures and the head length
 of a decision model from julia_config.json. Julia-1.5 keeps them elsewhere: the
 temperatures in the `temperature` tensor of model.safetensors, the head length in
-models.json. Without them the GGUF has no temperatures, and the default head length of 256
-instead of 512. This script adds both to a temporary copy of the config, and runs the
+models.json. Without them the GGUF has no temperatures, and the default head length of
+256 instead of 512. This script adds both to a temporary copy of the config, and runs the
 converter on that. The downloaded model is not changed.
 
 Run it with a Python that has the converter's requirements
