@@ -132,6 +132,7 @@ jobs:
         run: |
           mkdir -p ./models/onicai/Julia-1.5-GGUF ./models/ggml-org/Laya-GGUF ./models/ggml-org/Kev-0.8B-GGUF
           wget -nv -O ./models/onicai/Julia-1.5-GGUF/Julia-1.5-f32.gguf https://huggingface.co/onicai/Julia-1.5-GGUF/resolve/main/Julia-1.5-f32.gguf?download=true
+          echo "0bcfafd3f5ac1d7d19f7b02cefe6831b3501efa9a112a2020586c19bdd5adec9  ./models/onicai/Julia-1.5-GGUF/Julia-1.5-f32.gguf" | shasum -a 256 -c -
           wget -nv -O ./models/ggml-org/Laya-GGUF/Laya-Q8_0.gguf https://huggingface.co/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf?download=true
           wget -nv -O ./models/ggml-org/Kev-0.8B-GGUF/Kev-0.8B-Q8_0.gguf https://huggingface.co/ggml-org/Kev-0.8B-GGUF/resolve/main/Kev-0.8B-Q8_0.gguf?download=true
 

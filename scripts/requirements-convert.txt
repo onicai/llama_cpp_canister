@@ -1,0 +1,17 @@
+# For scripts/convert_julia_1_5.py, which runs llama.cpp's convert_hf_to_gguf.py.
+#
+# Pinned to the versions that made the files in onicai/Julia-1.5-GGUF. The fork's own
+# requirements do not work for this model: they pin transformers 4.57, which cannot load
+# its tokenizer. Needs Python 3.12 or newer.
+#
+# Not part of ../requirements.txt: building, deploying and testing the canister does not
+# need them. Install them in an environment of their own.
+
+numpy==2.5.5
+safetensors==0.8.0
+sentencepiece==0.2.3
+tokenizers==0.23.3
+torch==2.15.0
+transformers==5.27.0
+# `hf download`
+huggingface_hub==2.6.0

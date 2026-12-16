@@ -7,9 +7,9 @@ models.json. Without them the GGUF has no temperatures, and the default head len
 256 instead of 512. This script adds both to a temporary copy of the config, and runs the
 converter on that. The downloaded model is not changed.
 
-Run it with a Python that has the converter's requirements
-(src/llama_cpp_onicai_fork/requirements/requirements-convert_hf_to_gguf.txt):
+Run it in an environment of its own, with scripts/requirements-convert.txt installed:
 
+$ pip install -r scripts/requirements-convert.txt
 $ hf download SupersonicLabs/Julia-1.5 --local-dir <model_dir>
 $ python -m scripts.convert_julia_1_5 <model_dir> <out_dir>
 """
