@@ -63,10 +63,13 @@ def icp_network_stop() -> None:
     for _ in range(120):
         try:
             os.kill(int(match.group(1)), 0)  # signal 0 only checks that it exists
-        except ProcessLookupError:
-            return
+        except (ProcessLookupError, PermissionError):
+            return  # gone; PermissionError: its PID now belongs to another user
         time.sleep(1)
-    typer.echo(f"ERROR: network process {match.group(1)} is still running")
+    typer.echo(
+        f"ERROR: network process {match.group(1)} is still running, and icp no\n"
+        "longer knows it. End it before you run this again."
+    )
     sys.exit(1)
 
 
