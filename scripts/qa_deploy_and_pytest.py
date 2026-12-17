@@ -1,7 +1,9 @@
 """Deploys & runs pytest in a freshly started local network for some LLMs"""
 
 import os
+import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 import subprocess
@@ -42,8 +44,30 @@ def icp_network_stop() -> None:
 
     `icp network stop` returns non-zero when there is no running network, which
     is not a failure for our purposes (dfx's `stop` was lenient about this).
+
+    It gives up on a slow network process after 10 seconds and still exits 0.
+    Wait for that process to end: it writes to .icp/cache until then.
     """
-    subprocess.run(["icp", "network", "stop"], cwd=ROOT_PATH, check=False)
+    result = subprocess.run(
+        ["icp", "network", "stop"],
+        cwd=ROOT_PATH,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    typer.echo(result.stdout)
+    match = re.search(r"\(PID: (\d+)\)", result.stdout)
+    if not match:
+        return
+    for _ in range(120):
+        try:
+            os.kill(int(match.group(1)), 0)  # signal 0 only checks that it exists
+        except ProcessLookupError:
+            return
+        time.sleep(1)
+    typer.echo(f"ERROR: network process {match.group(1)} is still running")
+    sys.exit(1)
 
 
 # Set SKIP_BUILD_WASM=1 to test a wasm that is already in build/, instead of
