@@ -129,7 +129,17 @@ For Julia-2-Flash: `Julia-2-Flash-canister-Q8_0.gguf` in
 [onicai/Julia-2-Flash-GGUF](https://huggingface.co/onicai/Julia-2-Flash-GGUF), sha256
 `ae6c1b9e6ca2fbe04fbf5fcd8c5c1094dd2ce3e6a8fa4b7f3ea6266140034756`.
 
-The files were made with [scripts/convert_julia_2.py](../scripts/convert_julia_2.py).
+The files were made with [scripts/convert_julia_2.py](../scripts/convert_julia_2.py). To make them
+yourself, in a Python environment of its own (3.12 or newer):
+
+```bash
+pip install -r scripts/requirements-convert.txt
+hf download SupersonicLabs/Julia-2 --local-dir <model_dir>
+python scripts/convert_julia_2.py src/llama_cpp_onicai_fork <model_dir> <out_dir> --name Julia-2
+```
+
+It makes the canister files. `--target llama-server` makes the files for `llama-server`, which
+the canister does not run. The same script is in both Hugging Face repositories.
 
 ## Upload and load
 
