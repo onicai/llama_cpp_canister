@@ -571,6 +571,7 @@ def test__decisions_match_llama_server(network: str) -> None:
     for answer in final["answers"]:
         qid = answer["id"]
         ref = m["reference"][qid]
+        assert list(answer["kind"]) == [m["questions"][qid]["type"]], answer
         print(
             f"{qid:12s} canister {json.dumps({k: round(v, 4) for k, v in got[qid].items()})}"
         )

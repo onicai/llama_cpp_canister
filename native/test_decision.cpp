@@ -2078,11 +2078,13 @@ void test_decision_julia2(MockIC &mockIC) {
               r.p_probability == full.p_probability,
           "julia2 checkpoint: the question goes on from its checkpoint");
 
-    call(mockIC, "julia2 stale 1", J2_SMALL, controller);
-    for (const auto &path : stored_questions(controller)) {
-      std::ofstream(path.string() + ".icppfmt", std::ios::trunc)
-          << "not this build\n";
-    }
+    r = call(mockIC, "julia2 stale 1", J2_SMALL, controller);
+    const std::string stamp =
+        questions.empty() ? "" : questions[0].string() + ".icppfmt";
+    check(!r.pending.empty() && std::filesystem::exists(stamp) &&
+              std::filesystem::exists(questions[0]),
+          "julia2 stale checkpoint: stored");
+    std::ofstream(stamp, std::ios::trunc) << "not this build\n";
     n_tokens = 0;
     for (int i = 0; i < 40; i++) {
       r = call(mockIC, "julia2 stale 2", J2_SMALL, controller);
@@ -2149,7 +2151,11 @@ void test_decision_julia2(MockIC &mockIC) {
     if (own.size() == 1 && !other.empty()) {
       fs::copy_file(other, own.front(), fs::copy_options::overwrite_existing);
       finish("julia2 foreign checkpoint", 0);
-      call(mockIC, "julia2 garbage 1", J2_SMALL, controller);
+      const DecisionReply g =
+          call(mockIC, "julia2 garbage 1", J2_SMALL, controller);
+      check(!g.pending.empty() && fs::exists(own.front()) &&
+                fs::exists(own.front().string() + ".icppfmt"),
+            "julia2 garbage: stored");
       std::ofstream(own.front(), std::ios::trunc) << "not a session file";
       finish("julia2 garbage checkpoint", 0);
       fs::remove(other);
@@ -2336,8 +2342,11 @@ void test_decision_julia2(MockIC &mockIC) {
     double sum = 0.0;
     for (const double p : l.p_probability)
       sum += p;
-    check(l.label == "Ok" && l.p_keys.size() == 255 &&
-              std::fabs(sum - 1.0) < 1e-6 && near(l, "n", "25", 0.037, 0.02) &&
+    std::vector<std::string> keys;
+    for (int i = 0; i < 255; i++)
+      keys.push_back(std::to_string(i));
+    check(l.label == "Ok" && l.p_keys == keys && std::fabs(sum - 1.0) < 1e-6 &&
+              near(l, "n", "25", 0.037, 0.02) &&
               near(l, "n", "254", 0.033, 0.02),
           "julia2 255 options: differs from Julia-2's own runtime: " +
               l.err_text);

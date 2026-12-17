@@ -240,7 +240,7 @@ def main() -> int:
             test["filename"]
             for test in tests
             if not (test.get("local_only") and running_in_ci())
-            and not (ROOT_PATH / test["filename"]).exists()
+            and not (ROOT_PATH / test["filename"]).is_file()
         ]
         if missing:
             typer.echo("\nERROR: missing model files:\n  " + "\n  ".join(missing))

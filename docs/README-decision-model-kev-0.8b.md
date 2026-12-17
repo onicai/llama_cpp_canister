@@ -655,7 +655,8 @@ icp canister call llama_cpp -e local run_decision_full '(record { scope = opt "u
 icp canister call llama_cpp -e local remove_decision_scope '("u-alice")'
 ```
 
-`remove_decision_scope` removes every file of the scope; it is idempotent.
+`remove_decision_scope` removes every file of the scope; it is idempotent. Call it when no
+request of the scope is running: a `run_decision_full` call in progress can store files again.
 
 **The cost of each call.** Every `Ok` reply has `instructions = opt <n>`: the
 instructions the call used, over all its messages. That is ~1.4 B per token, stored or
