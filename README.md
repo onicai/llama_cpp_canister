@@ -1021,7 +1021,9 @@ name a file or a model, such as `--file`, `--log-file`, `--grammar-file`, `--mod
 `--prompt-cache` is allowed, in the caller's own cache folder. For example:
 
 ```bash
-icp canister call llama_cpp -e local run_update '(record {
+# As an identity that is not a controller or an admin, with access level 1
+icp identity new llama-cpp-other-user --storage plaintext   # once
+icp canister call llama_cpp -e local --identity llama-cpp-other-user run_update '(record {
   args = vec { "--prompt-cache"; "prompt.cache"; "--log-file"; "main.log"; "-p"; "Hi" }
 })'
 # -> Err, with status_code = 401 and
