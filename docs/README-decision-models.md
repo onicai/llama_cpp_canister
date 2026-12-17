@@ -12,6 +12,7 @@
 > - [README-decision-model-julia-1.5.md](README-decision-model-julia-1.5.md): Julia-1.5, 144M, multilingual, ~140 tokens per question per call, a longer question over several calls
 > - [README-decision-model-Laya.md](README-decision-model-Laya.md): Laya, 421M, English, 33 tokens per question per call, up to ~390 over several calls
 > - [README-decision-model-kev-0.8b.md](README-decision-model-kev-0.8b.md): Kev-0.8B, 0.8B, English, the state is stored once and every question costs only its own tokens
+> - [README-decision-model-julia-2.md](README-decision-model-julia-2.md): Julia-2, 753M, and Julia-2-Flash, 666M: the state is stored once, up to 255 options per question, long questions over several calls
 
 ## What a decision model is
 
@@ -123,7 +124,7 @@ For each question, the server:
    `{arch}.decision.temperature.*` metadata, bucketed by the number of options)
    and computes the **confidence** with TypeSafe's published formulas.
 
-There are four decision types, stored as `{arch}.decision.type`:
+That PR brought four decision types (later versions have more), stored as `{arch}.decision.type`:
 
 | Type      | Base       | Where the score of an option is read                                                                   |
 |-----------|------------|--------------------------------------------------------------------------------------------------------|
@@ -131,6 +132,10 @@ There are four decision types, stored as `{arch}.decision.type`:
 | `kev`     | Qwen3.5    | scaled dot product of the hidden state of the last token and of a `<\|box_end\|>` token per option     |
 | `lev`     | Qwen3.5    | the logits of one label token per option (`A`, `B`, ...), read at the last prompt token                |
 | `openjev` | Qwen3.8    | same as `lev`; also accepts images                                                                     |
+
+The canister adds one that llama.cpp does not know, `supersoniclabs-julia-2` (Qwen3.5): the
+score of option i is output i of the model's own readout (`cls_out`, 255 outputs), at the
+last prompt token.
 
 **The `laya` type** is the one that matters for the canister, because both
 small models use it. Its prompt layout is
@@ -144,17 +149,19 @@ the output at each `[MASK]` marker.
 
 ### The models
 
-Julia-1.5 is published as a GGUF by onicai, the other six under `ggml-org`:
+The Julia-1.5 and Julia-2 GGUFs are published by onicai, the others under `ggml-org`:
 
-| Model     | Size | Base              | Decision type | Languages              | Images | License      | GGUF                                  |
-|-----------|------|-------------------|---------------|------------------------|--------|--------------|---------------------------------------|
-| Julia-1   | 144M | mmBERT-small      | `laya`        | 50+                    | no     | Apache 2.0   | `ggml-org/Julia-1-GGUF`: Q8_0 168 MB  |
-| Julia-1.5 | 144M | mmBERT-small      | `laya`        | multilingual           | no     | Apache 2.0   | `onicai/Julia-1.5-GGUF`: f32 592 MB   |
-| Laya      | 421M | ModernBERT-large  | `laya`        | English                | no     | Apache 2.0   | `ggml-org/Laya-GGUF`: Q8_0 449 MB     |
-| Kev-0.8B  | 0.8B | Qwen3.5-0.8B-Base | `kev`         | English                | no     | Apache 2.0   | `ggml-org/Kev-0.8B-GGUF`: Q8_0 812 MB |
-| Kev-4B    | 4B   | Qwen3.5-4B-Base   | `kev`         | English                | no     | Apache 2.0   | `ggml-org/Kev-4B-GGUF`: Q4_K_M 3.0 GB |
-| lev       | 4B   | Qwen3.5-4B        | `lev`         | English                | no     | Apache 2.0   | `ggml-org/lev-GGUF`: Q4_K_M 3.0 GB    |
-| OpenJev   | 27B  | Qwen3.8-27B       | `openjev`     | en, de, fr, hi, zh, ja | yes    | CC BY-NC 4.0 | `ggml-org/OpenJev-GGUF`: Q4_K_M 19 GB |
+| Model         | Size | Base                          | Decision type            | Languages              | Images              | License      | GGUF                                              |
+|---------------|------|-------------------------------|--------------------------|------------------------|---------------------|--------------|---------------------------------------------------|
+| Julia-1       | 144M | mmBERT-small                  | `laya`                   | 50+                    | no                  | Apache 2.0   | `ggml-org/Julia-1-GGUF`: Q8_0 168 MB              |
+| Julia-1.5     | 144M | mmBERT-small                  | `laya`                   | multilingual           | no                  | Apache 2.0   | `onicai/Julia-1.5-GGUF`: f32 592 MB               |
+| Laya          | 421M | ModernBERT-large              | `laya`                   | English                | no                  | Apache 2.0   | `ggml-org/Laya-GGUF`: Q8_0 449 MB                 |
+| Kev-0.8B      | 0.8B | Qwen3.5-0.8B-Base             | `kev`                    | English                | no                  | Apache 2.0   | `ggml-org/Kev-0.8B-GGUF`: Q8_0 812 MB             |
+| Julia-2       | 753M | Qwen3.5-0.8B                  | `supersoniclabs-julia-2` | en, pt and many more   | not in the canister | Apache 2.0   | `onicai/Julia-2-GGUF`: canister Q8_0 812 MB       |
+| Julia-2-Flash | 666M | Qwen3.5-0.8B, 20 of 24 layers | `supersoniclabs-julia-2` | en, pt and many more   | not in the canister | Apache 2.0   | `onicai/Julia-2-Flash-GGUF`: canister Q8_0 720 MB |
+| Kev-4B        | 4B   | Qwen3.5-4B-Base               | `kev`                    | English                | no                  | Apache 2.0   | `ggml-org/Kev-4B-GGUF`: Q4_K_M 3.0 GB             |
+| lev           | 4B   | Qwen3.5-4B                    | `lev`                    | English                | no                  | Apache 2.0   | `ggml-org/lev-GGUF`: Q4_K_M 3.0 GB                |
+| OpenJev       | 27B  | Qwen3.8-27B                   | `openjev`                | en, de, fr, hi, zh, ja | yes                 | CC BY-NC 4.0 | `ggml-org/OpenJev-GGUF`: Q4_K_M 19 GB             |
 
 Upstream also publishes `ggml-org/tinylaya-for-testing-gguf` (97 MB), a slice
 of Laya used by its tests. It goes through the same `laya` code path, so we use
@@ -170,15 +177,17 @@ be chosen per model.
 
 ## Which models fit in a canister
 
-| Model     | Fit               | Why                                                                                                          |
-|-----------|-------------------|--------------------------------------------------------------------------------------------------------------|
-| Julia-1   | yes               | 168 MB; ~170-180 M instructions per token: ~210 tokens per call, a longer question over several calls        |
-| Julia-1.5 | yes, primary      | 592 MB (f32); ~0.24 B instructions per token: ~140 tokens per call, a longer question over several calls     |
-| Laya      | yes, compact      | 449 MB; ~1.05 B instructions per token: 33 tokens per call, up to ~390 over several calls                    |
-| Kev-0.8B  | yes, stored state | 812 MB; ~1.4 B instructions per token: the state is stored ~24 tokens per call, then ~22 tokens per question |
-| Kev-4B    | no                | 3.0 GB gguf: over the ~2 GiB a single message can read from stable memory (`IC0524`)                         |
-| lev       | no                | same as Kev-4B                                                                                               |
-| OpenJev   | no                | 19 GB                                                                                                        |
+| Model         | Fit               | Why                                                                                                                                         |
+|---------------|-------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
+| Julia-1       | yes               | 168 MB; ~170-180 M instructions per token: ~210 tokens per call, a longer question over several calls                                       |
+| Julia-1.5     | yes, primary      | 592 MB (f32); ~0.24 B instructions per token: ~140 tokens per call, a longer question over several calls                                    |
+| Laya          | yes, compact      | 449 MB; ~1.05 B instructions per token: 33 tokens per call, up to ~390 over several calls                                                   |
+| Kev-0.8B      | yes, stored state | 812 MB; ~1.4 B instructions per token: the state is stored ~24 tokens per call, then ~22 tokens per question                                |
+| Julia-2       | yes, stored state | 812 MB; ~1.43 B instructions per token: the state is stored ~24 tokens per call; a long question runs over several calls, up to 255 options |
+| Julia-2-Flash | yes, stored state | 720 MB; 20 of Julia-2's 24 layers, the rest as Julia-2                                                                                      |
+| Kev-4B        | no                | 3.0 GB gguf: over the ~2 GiB a single message can read from stable memory (`IC0524`)                                                        |
+| lev           | no                | same as Kev-4B                                                                                                                              |
+| OpenJev       | no                | 19 GB                                                                                                                                       |
 
 Kev-4B and lev would also be too slow even if they loaded: LFM2.5-2.6B already
 manages only 4 tokens per call ([README-LFM2.5-2.6B.md](README-LFM2.5-2.6B.md)),
@@ -187,6 +196,9 @@ and a decision prompt is several hundred tokens.
 Julia-1, Julia-1.5 and Laya share the `laya` decision type, so one code path in the
 canister serves all three. Kev-0.8B is the only `kev` model small enough; the other
 Kev models are 3 GB and up.
+
+Julia-2 and Julia-2-Flash share Kev's base architecture and its stored state. They have a
+readout of their own instead of Kev's dot product, so a question can be decoded in parts.
 
 ## Long questions: windows of encoder layers
 
@@ -340,7 +352,7 @@ type DecisionInputRecord = record {
   state : variant { Text : text; Json : text };
   questions : vec record { id : text; kind : DecisionKind; instructions : text };
   options : vec record { question_id : text; key : text; description : text };
-  scope : opt text;                    // kev only: store the caller's states below this sub-directory
+  scope : opt text;                    // kev, julia-2: store the caller's states below this sub-directory
 };
 type DecisionOutputRecord = record {
   answers : vec record { id : text; kind : DecisionKind; choice : text;
@@ -348,9 +360,9 @@ type DecisionOutputRecord = record {
   probabilities : vec record { question_id : text; key : text; probability : float64 };
   input_tokens : nat64;
   pending : vec text;
-  state_tokens : opt nat64;            // kev only: the state's size in tokens
-  state_tokens_remaining : opt nat64;  // kev only: not stored yet (0 = stored)
-  state_key : opt text;                // kev only: the name of the stored state (pin_decision_state)
+  state_tokens : opt nat64;            // kev, julia-2: the state's size in tokens
+  state_tokens_remaining : opt nat64;  // kev, julia-2: not stored yet (0 = stored)
+  state_key : opt text;                // kev, julia-2: the name of the stored state (pin_decision_state)
   instructions : opt nat64;            // the instructions this call used, over all its messages
 };
 type DecisionResult = variant { Err : ApiError; Ok : DecisionOutputRecord };
@@ -372,7 +384,7 @@ run_decision_full : (DecisionInputRecord) -> (DecisionResult); // the whole requ
   in `.canister_cache/<principal>/sessions/`, keyed by the request AND the loaded model,
   so the optional prompt-cache cleanup timer covers them when it is started, and another
   model never reuses them.
-- **Stored state (kev):** the state is ingested in chunks of up to `--batch-size` tokens,
+- **Stored state (kev, julia-2):** the state is ingested in chunks of up to `--batch-size` tokens,
   within the same `max_tokens_update` budget, into
   `.canister_cache/<principal>/sessions/decision-state-<hash>.session` (the hash covers the
   model, the context layout and the state tokens). Each question re-loads that checkpoint
@@ -387,12 +399,19 @@ run_decision_full : (DecisionInputRecord) -> (DecisionResult); // the whole requ
   operator can start the prompt-cache cleanup timer (`cache_cleanup_start_timer`; off by
   default) to also remove states whose last ingestion is older than its TTL (default
   6 h, `set_cache_cleanup_config`).
+- **Long questions (julia-2):** a question that does not fit one call is decoded in steps of
+  8 tokens over several. Its checkpoint, the state plus the question's tokens so far, is
+  `decision-question-<hash>.session` next to the stored state, one per request, and is
+  removed when the question is answered. An abandoned one stays until the scope or the
+  cleanup timer removes it; the two caps apply to these files too, counted apart from the
+  states, so a question never pushes out a stored state.
 - **Implementation:** `src/decision.cpp` ports the laya and kev paths of upstream
   `tools/server/server-decision.cpp` (b13298), keeping its function names so future
   llama.cpp upgrades can diff against it. Every input check returns an error instead of
-  throwing (a throw traps the canister). Left out: images and the other decision types.
+  throwing (a throw traps the canister). Julia-2's path is the canister's
+  own, on upstream's `cls_out`. Left out: images and the other decision types.
   One fork patch (`ICPP-PATCH` in `llm_graph_context::build_logits`, `src/llama-graph.cpp`):
-  a kev model skips the LM head, which it never reads, which makes each question token ~1/3
+  a kev or julia-2 model skips the LM head, which it never reads, which makes each question token ~1/3
   cheaper.
 - **Logging:** one line per answered question in the canister log, e.g.
   `llama_cpp: run_decision - intent (choice, 87 tokens) -> refund (p=0.98, confidence=0.98)`.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+struct llama_context;
 struct llama_model;
 
 // Typed decision models (TypeSafe System One, llama.cpp /v1/systemone).
@@ -26,11 +27,11 @@ void pin_decision_state()
 void unpin_decision_state()
     WASM_SYMBOL_EXPORTED("canister_update unpin_decision_state");
 
-// Whether `file` is a stored kev state, or its stamp or pin file, that is
+// Whether `file` is a stored decision state, or its stamp or pin file, that is
 // pinned at now_ns (used by the cleanup timer)
 bool decision_state_pinned(const std::string &file, uint64_t now_ns);
 
-// Removes a stored kev state with its stamp and pin files
+// Removes a stored decision state with its stamp and pin files
 void remove_decision_state(const std::string &state_path);
 
 // Where a laya pass over several steps keeps the hidden state between them,
@@ -108,7 +109,8 @@ struct laya_cost {
 
 // Lifecycle: load_model calls decision_init after a successful load, and
 // icpp_free_model calls decision_reset.
-void decision_init(const llama_model *model, decision_pass_store store);
+void decision_init(const llama_model *model, llama_context *ctx,
+                   decision_pass_store store);
 void decision_reset();
 
 // True when the loaded model is a decision model (of any decision type).

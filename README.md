@@ -30,7 +30,8 @@ measured cost and limits, and what it is good for.
   - [Decision models](docs/README-decision-models.md): what they are, and the interface.
   - [Julia-1.5](docs/README-decision-model-julia-1.5.md),
     [Laya](docs/README-decision-model-Laya.md),
-    [Kev-0.8B](docs/README-decision-model-kev-0.8b.md).
+    [Kev-0.8B](docs/README-decision-model-kev-0.8b.md),
+    [Julia-2 and Julia-2-Flash](docs/README-decision-model-julia-2.md).
 - **Sequence classifiers (`run_classify`, `run_classify_query`):**
   - [Sequence classifiers](docs/README-classifier-models.md), with the DAO-moderation example.
   - [Train your own classifier](docs/README-classifier-training.md).
@@ -788,6 +789,10 @@ You can run a smoketest on the deployed LLM:
   make test-llm-wasm   # in the repo, not in the release zip
   ```
 
+  It needs the model files of all the suites, and lists the missing ones before the
+  first test. The download steps of `.github/workflows/cicd-linux.yml` have their URLs;
+  for Qwen2.5, which only runs locally, see [README-qwen2.5.md](docs/README-qwen2.5.md).
+
 # Prompt Caching
 
 When a prompt cache file is already present, llama_cpp_canister automatically applies prompt caching to reduce latency and cost.
@@ -1016,7 +1021,9 @@ name a file or a model, such as `--file`, `--log-file`, `--grammar-file`, `--mod
 `--prompt-cache` is allowed, in the caller's own cache folder. For example:
 
 ```bash
-icp canister call llama_cpp -e local run_update '(record {
+# As an identity that is not a controller or an admin, with access level 1
+icp identity new llama-cpp-other-user --storage plaintext   # once
+icp canister call llama_cpp -e local --identity llama-cpp-other-user run_update '(record {
   args = vec { "--prompt-cache"; "prompt.cache"; "--log-file"; "main.log"; "-p"; "Hi" }
 })'
 # -> Err, with status_code = 401 and
@@ -1105,7 +1112,7 @@ start the timer, the canister handles prompt-cache hygiene on its own.
 - TTL: 21600 seconds (6 hours — older files are deleted)
 - per-tick cap: 256 files (caps work-per-tick to stay under the IC's
   per-message instruction budget; the next tick continues)
-- max_decision_states: 256 stored decision states (Kev-0.8B, ~20 MB each)
+- max_decision_states: 256 stored decision states (Kev-0.8B, Julia-2, ~20 MB each)
   over all callers and scopes; storing one more removes the oldest unpinned
   one. 0 = no limit.
 - max_decision_states_per_scope: 8 stored decision states per caller and
@@ -1298,7 +1305,7 @@ NOTEs:
 - **`Qwen3-0.6B-Q8_0`**: ~25 tokens/call generation, first-call ceiling ~25-29. It needs `--cache-type-k q8_0 --cache-type-v q8_0 --batch-size 64 --ubatch-size 64 --ctx-size 16384` and a `wasm_memory_limit` of 3.75 GiB; the small batch shrinks the compute buffers so a 16K context fits with ~2 GiB headroom — see [Context size & memory](#appendix-b-context-size--memory) for the mechanism, levers, and risks.
 - **`LFM2.5-1.2B-Instruct-Q4_K_M` is the fastest model that still passes our word-guessing quality gate** — Liquid AI's hybrid architecture (only 6 of 16 blocks are attention; the other 10 are short convolutions). Measured on mainnet at `-c 4096`: **9 tokens/call generation, 11 ingestion**, and **12.4 B cycles per `run_update` versus Qwen3-1.7B's 26.8 B — 2.16x cheaper per call** at 34 % less disk. Note it needs one word ("small") removed from the word-game example prompt, or it copies it into its hints. See [docs/README-LFM2.5-1.2B.md](docs/README-LFM2.5-1.2B.md).
 - **`Qwen3-1.7B-Q4_K_M` is the largest model we tested on-chain so far.** Use Q4_K_M, not Q8_0: a single message can read at most ~2 GiB from stable memory and the Q8_0 gguf (~1.83 GB) trips `IC0524` on load. It needs `--batch-size 8 --ubatch-size 8` and a 3.75 GiB `wasm_memory_limit`, and `--ctx-size 16384` requires v0.16.4 or later. See [docs/README-qwen3-1.7B.md](docs/README-qwen3-1.7B.md).
-- **Decision models (System One)**: `run_decision_full` answers typed `choice` / `score` / yes-no questions about a state with probabilities, instead of generating text, in one update call that yields to itself between its steps. **Julia-1.5** (144M, multilingual) fits ~140 tokens per question per update call (~21 B instructions for an 87-token question), **Laya** (421M, English, more precise) 33; a longer question runs in windows of encoder layers over several calls (Laya: up to ~390 tokens). **Kev-0.8B** (causal, English) stores the state once per caller, ingesting it over as many calls as needed (and only the new part when the state grows), and then answers each question from it at up to ~22 tokens per question: ingest once, ask many. A request with several questions continues over the steps of that one call. A caller that serves many users (a gateway) passes a `scope` per user, and each reply reports the instructions it used. See [docs/README-decision-models.md](docs/README-decision-models.md), [docs/README-decision-model-julia-1.5.md](docs/README-decision-model-julia-1.5.md), [docs/README-decision-model-Laya.md](docs/README-decision-model-Laya.md) and [docs/README-decision-model-kev-0.8b.md](docs/README-decision-model-kev-0.8b.md).
+- **Decision models (System One)**: `run_decision_full` answers typed `choice` / `score` / yes-no questions about a state with probabilities, instead of generating text, in one update call that yields to itself between its steps. **Julia-1.5** (144M, multilingual) fits ~140 tokens per question per update call (~21 B instructions for an 87-token question), **Laya** (421M, English, more precise) 33; a longer question runs in windows of encoder layers over several calls (Laya: up to ~390 tokens). **Kev-0.8B** (causal, English) stores the state once per caller, ingesting it over as many calls as needed (and only the new part when the state grows), and then answers each question from it at up to ~22 tokens per question: ingest once, ask many. **Julia-2** (753M) and **Julia-2-Flash** (666M) store the state the same way, take up to 255 options per question, and have no limit on the question's length per call: a long question is decoded over the steps of the call. A request with several questions continues over the steps of that one call. A caller that serves many users (a gateway) passes a `scope` per user, and each reply reports the instructions it used. See [docs/README-decision-models.md](docs/README-decision-models.md), [docs/README-decision-model-julia-1.5.md](docs/README-decision-model-julia-1.5.md), [docs/README-decision-model-Laya.md](docs/README-decision-model-Laya.md), [docs/README-decision-model-kev-0.8b.md](docs/README-decision-model-kev-0.8b.md) and [docs/README-decision-model-julia-2.md](docs/README-decision-model-julia-2.md).
 - **Sequence classifiers (BERT / ModernBERT)**: `run_classify` and `run_classify_query` return the raw scores of a classification head with its labels for one text, in one forward pass, as upstream `llama-embedding --pooling rank` does. Load the model with `--embedding --pooling rank`, in **f32**, which runs on wasm SIMD (3.6x cheaper than f16). The example, **onicai/dao-moderation-classifier** (Ettin-encoder-17M), moderates a DAO's chat channel: 15 scores per message (kind, toxicity, scam, misleading, respectful, action), 0.07-1.67 B instructions per message, so an OpenChat moderation bot calls it as a query. See [docs/README-classifier-models.md](docs/README-classifier-models.md), and [docs/README-classifier-training.md](docs/README-classifier-training.md) to train your own.
 - During prompt ingestion phase, the max_tokens before hitting the instruction limit is higher as during the generation phase.
 - We use `"--temp"; "0.6"; "--repeat-penalty"; "1.1";`, as recommended on several model cards

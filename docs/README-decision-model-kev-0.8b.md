@@ -655,7 +655,8 @@ icp canister call llama_cpp -e local run_decision_full '(record { scope = opt "u
 icp canister call llama_cpp -e local remove_decision_scope '("u-alice")'
 ```
 
-`remove_decision_scope` removes every file of the scope; it is idempotent.
+`remove_decision_scope` removes every file of the scope; it is idempotent. Call it when no
+request of the scope is running: a `run_decision_full` call in progress can store files again.
 
 **The cost of each call.** Every `Ok` reply has `instructions = opt <n>`: the
 instructions the call used, over all its messages. That is ~1.4 B per token, stored or
@@ -702,6 +703,9 @@ funded.
 Option keys with digits and symbols take many tokens. `Which token standard?` with the keys
 `ICRC-1`, `ICRC-2`, `ERC-20` and `other` needed 27 tokens and was rejected (more than ~22
 per question). `Which request?` with `new listing`, `delisting` and `fee change` took 17.
+
+When the questions do not fit, [Julia-2](README-decision-model-julia-2.md) has the same stored
+state and cost per token, and decodes a long question over several messages.
 
 ## Optional: run the smoke tests
 

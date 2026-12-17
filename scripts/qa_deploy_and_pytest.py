@@ -1,7 +1,9 @@
 """Deploys & runs pytest in a freshly started local network for some LLMs"""
 
 import os
+import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 import subprocess
@@ -42,8 +44,33 @@ def icp_network_stop() -> None:
 
     `icp network stop` returns non-zero when there is no running network, which
     is not a failure for our purposes (dfx's `stop` was lenient about this).
+
+    It gives up on a slow network process after 10 seconds and still exits 0.
+    Wait for that process to end: it writes to .icp/cache until then.
     """
-    subprocess.run(["icp", "network", "stop"], cwd=ROOT_PATH, check=False)
+    result = subprocess.run(
+        ["icp", "network", "stop"],
+        cwd=ROOT_PATH,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    typer.echo(result.stdout)
+    match = re.search(r"\(PID: (\d+)\)", result.stdout)
+    if not match:
+        return
+    for _ in range(120):
+        try:
+            os.kill(int(match.group(1)), 0)  # signal 0 only checks that it exists
+        except (ProcessLookupError, PermissionError):
+            return  # gone; PermissionError: its PID now belongs to another user
+        time.sleep(1)
+    typer.echo(
+        f"ERROR: network process {match.group(1)} is still running, and icp no\n"
+        "longer knows it. End it before you run this again."
+    )
+    sys.exit(1)
 
 
 # Set SKIP_BUILD_WASM=1 to test a wasm that is already in build/, instead of
@@ -172,7 +199,7 @@ def main() -> int:
             # `make test-llm-wasm` locally. IC0502_REPRO_CYCLES sets the soak
             # length (default 5, enough to catch this exact bug -- it trapped in
             # cycle 0; raise to >=50 for a pre-release soak).
-            # Decision models (System One, run_decision): Julia-1.5 and Laya, see
+            # Decision models (System One, run_decision), see
             # docs/README-decision-models.md. DECISION_MODEL selects the per-model
             # budget and reference answers in test/test_decision.py.
             {
@@ -197,6 +224,14 @@ def main() -> int:
                 "wasm_memory_limit": 4026531840,  # 3.75 GiB
                 "topup": 100000000000000,  # 812 MB upload
                 "env": {"DECISION_MODEL": "kev-0.8b"},
+                "test_paths": ["test/test_decision.py"],
+            },
+            {
+                "filename": "models/onicai/Julia-2-GGUF/Julia-2-canister-Q8_0.gguf",
+                "canister_filename": "models/model.gguf",
+                "wasm_memory_limit": 4026531840,  # 3.75 GiB
+                "topup": 100000000000000,  # 812 MB upload
+                "env": {"DECISION_MODEL": "julia-2"},
                 "test_paths": ["test/test_decision.py"],
             },
             # A sequence classifier (run_classify): see docs/README-classifier-models.md.
@@ -227,6 +262,16 @@ def main() -> int:
             #     "test_paths": ["test/test_qwen3.py"],
             # },
         ]
+
+        missing = [
+            test["filename"]
+            for test in tests
+            if not (test.get("local_only") and running_in_ci())
+            and not (ROOT_PATH / test["filename"]).is_file()
+        ]
+        if missing:
+            typer.echo("\nERROR: missing model files:\n  " + "\n  ".join(missing))
+            sys.exit(1)
 
         for test in tests:
             filename = test["filename"]
