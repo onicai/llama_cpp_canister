@@ -790,7 +790,8 @@ You can run a smoketest on the deployed LLM:
   ```
 
   It needs the model files of all the suites, and lists the missing ones before the
-  first test. The download steps of `.github/workflows/cicd-linux.yml` have their URLs.
+  first test. The download steps of `.github/workflows/cicd-linux.yml` have their URLs;
+  for Qwen2.5, which only runs locally, see [README-qwen2.5.md](docs/README-qwen2.5.md).
 
 # Prompt Caching
 

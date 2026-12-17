@@ -193,8 +193,10 @@ with a stored one reads only what was added.
 - Stored states, half-done questions and saved answers are not tied to the weights. When you
   replace the gguf by other weights with the same name and size, send the requests with a new
   `scope`, so nothing stored is reused. `remove_decision_scope` then removes the caller's files
-  of an old scope, pinned states included. Files of requests without a `scope` are only removed
-  by the cleanup timer, which skips pinned states and files younger than its time limit.
+  of an old scope, pinned states included. It cannot remove the files of requests without a
+  `scope`: for those an admin runs the prompt-cache cleanup (`cache_cleanup_now`, or the timer,
+  which is off until it is started). The cleanup keeps files younger than its time limit
+  (`ttl_seconds`) and pinned states; `unpin_decision_state` with `scope = ""` unpins them.
 - Special tokens written in the text, e.g. `<|im_end|>`, are read as such, as in Julia-2's own
   runtime (Kev-0.8B gets them as plain text). Remove them from untrusted text if that matters.
 - Text only. Pictures, speech and live calls are not supported.
