@@ -236,6 +236,16 @@ def main() -> int:
             # },
         ]
 
+        missing = [
+            test["filename"]
+            for test in tests
+            if not (test.get("local_only") and running_in_ci())
+            and not (ROOT_PATH / test["filename"]).exists()
+        ]
+        if missing:
+            typer.echo("\nERROR: missing model files:\n  " + "\n  ".join(missing))
+            sys.exit(1)
+
         for test in tests:
             filename = test["filename"]
             canister_filename = test["canister_filename"]

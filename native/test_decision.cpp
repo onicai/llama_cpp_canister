@@ -2222,7 +2222,11 @@ void test_decision_julia2(MockIC &mockIC) {
     // two calls side by side that keep removing each other's checkpoint end,
     // with the rest pending
     clean();
-    call_all(mockIC, "julia2 side by side: store", J2_INTENT, controller);
+    uint64_t intent_tokens = 0; // what J2_INTENT needs, from scratch
+    for (const auto &r : call_all(mockIC, "julia2 side by side: store",
+                                  J2_INTENT, controller)) {
+      intent_tokens += r.input_tokens;
+    }
     g_max_decision_states_per_scope = 1;
     mockIC.set_auto_drain(false);
     MockIC::CallHandle a = mockIC.start_call(
@@ -2233,12 +2237,14 @@ void test_decision_julia2(MockIC &mockIC) {
     mockIC.set_auto_drain(true);
     g_max_decision_states_per_scope = per_scope;
     size_t n_pending = 0;
-    for (const auto &[h, n_questions] : {std::pair{a, 2}, std::pair{b, 1}}) {
+    for (const auto &[h, n_questions, n_needed] :
+         {std::tuple{a, 2, full.input_tokens},
+          std::tuple{b, 1, intent_tokens}}) {
       check(mockIC.call_done(h) && !mockIC.was_rejected(h),
             "julia2 side by side: a call did not end");
       const DecisionReply r = decode_reply(mockIC.reply_hex(h));
-      check(r.label == "Ok" &&
-                r.input_tokens <= 2 * (full.input_tokens + n_state),
+      // twice what it needs, passed by less than one call of 24 tokens
+      check(r.label == "Ok" && r.input_tokens < 2 * n_needed + 24,
             "julia2 side by side: " + std::to_string(r.input_tokens) +
                 " tokens " + r.err_text);
       check(r.a_ids.size() + r.pending.size() == (size_t)n_questions,

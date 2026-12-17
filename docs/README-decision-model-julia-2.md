@@ -190,8 +190,11 @@ with a stored one reads only what was added.
 
 # Limits
 
-- When you replace the gguf by other weights with the same name and size, remove the stored
-  states (`remove_decision_scope`, or the cleanup timer): they are not tied to the weights.
+- Stored states, half-done questions and saved answers are not tied to the weights. When you
+  replace the gguf by other weights with the same name and size, send the requests with a new
+  `scope`, so nothing stored is reused. `remove_decision_scope` then removes the caller's files
+  of an old scope, pinned states included. Files of requests without a `scope` are only removed
+  by the cleanup timer, which skips pinned states and files younger than its time limit.
 - Special tokens written in the text, e.g. `<|im_end|>`, are read as such, as in Julia-2's own
   runtime (Kev-0.8B gets them as plain text). Remove them from untrusted text if that matters.
 - Text only. Pictures, speech and live calls are not supported.
@@ -203,6 +206,10 @@ with a stored one reads only what was added.
 
 # Optional: run the smoke tests
 
+Run them as the identity that deployed the canister. Some tests also call as a second identity
+that is not a controller:
+
 ```bash
-DECISION_MODEL=julia-2 pytest -vv --network local --identity llama-cpp-testing test/test_decision.py
+icp identity new llama-cpp-other-user --storage plaintext   # once
+DECISION_MODEL=julia-2 pytest -vv --network local --identity "$(icp identity default)" test/test_decision.py
 ```

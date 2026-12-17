@@ -789,6 +789,9 @@ You can run a smoketest on the deployed LLM:
   make test-llm-wasm   # in the repo, not in the release zip
   ```
 
+  It needs the model files of all the suites, and lists the missing ones before the
+  first test. The download steps of `.github/workflows/cicd-linux.yml` have their URLs.
+
 # Prompt Caching
 
 When a prompt cache file is already present, llama_cpp_canister automatically applies prompt caching to reduce latency and cost.

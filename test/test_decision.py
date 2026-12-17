@@ -831,9 +831,11 @@ def test__no_budget_never_traps(network: str) -> None:
     request["scope"] = [f"nocap{int(time.time())}"]
     looped = decide_all(network, request)[-1]
 
-    set_budget(network, 0 if stores_state() else m["budget"])
+    set_budget(network, 0 if is_kev() else m["budget"])
     request["scope"] = [f"budget{int(time.time())}"]
-    budgeted = decide_all(network, request)[-1]
+    replies = decide_all(network, request)
+    budgeted = replies[-1]
+    assert is_kev() or len(replies) > 1, replies
     assert probabilities(looped) == probabilities(budgeted)
 
     set_budget(network, 0)
@@ -933,14 +935,19 @@ def test__two_callers_keep_their_own_passes(
         a = decide(network, request)
         b = decide(network, request, identity=other)
         assert a["Ok"]["pending"] and b["Ok"]["pending"], (a, b)
-        for who in (None, other):
-            for _ in range(30):
-                r = decide(network, request, identity=who)
-                assert "Ok" in r, r
-                if not r["Ok"]["pending"]:
-                    break
+        for _ in range(30):
+            if is_julia2():
+                # in step: no caller goes on from the other's work
+                for field in ("input_tokens", "state_tokens_remaining"):
+                    assert a["Ok"][field] == b["Ok"][field], (a, b)
+            if not a["Ok"]["pending"] and not b["Ok"]["pending"]:
+                break
+            a = decide(network, request)
+            b = decide(network, request, identity=other)
+            assert "Ok" in a and "Ok" in b, (a, b)
+        for r in (a, b):
             assert r["Ok"]["pending"] == [], r
-            assert probabilities(r["Ok"]) == probabilities(one_pass), who
+            assert probabilities(r["Ok"]) == probabilities(one_pass), r
     finally:
         call(network, "set_access", "(record { level = 0 : nat16 })")
         set_budget(network, 0)
