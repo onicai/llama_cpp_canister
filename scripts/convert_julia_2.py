@@ -1,38 +1,45 @@
-"""Converts SupersonicLabs/Julia-2 or Julia-2-Flash to the GGUF of the canister.
+"""Converts SupersonicLabs/Julia-2 or Julia-2-Flash to GGUF, as published by onicai.
 
-It holds the text model (a Qwen3.5 trunk) and Julia-2's own readout: 255 outputs at
-the last token, one per option code, stored as the model's `cls_out`. The `systemone`
-template is Julia-2's prompt (runtime/julia2/prompt.py). The vision and audio towers are
-not converted.
+By default it makes the files for llama_cpp_canister, on the Internet Computer. With
+`--target llama-server` it makes the files for llama-server.
 
-llama.cpp does not know the decision type `supersoniclabs-julia-2`: llama-server needs
-the other GGUFs of onicai/Julia-2-GGUF, which read 52 options from the LM head.
-
-Run it in an environment of its own, with Python 3.12 or newer:
-
-$ pip install -r scripts/requirements-convert.txt
 $ hf download SupersonicLabs/Julia-2 --local-dir <model_dir>
-$ python -m scripts.convert_julia_2 <model_dir> <out_dir> --name Julia-2
+$ python convert_julia_2.py <llama.cpp dir> <model_dir> <out_dir> --name Julia-2
+
+Both targets hold the text model (a Qwen3.5 trunk) and Julia-2's prompt, as the
+`systemone` template. They differ in how the answer is read at the last token:
+- canister: Julia-2's own readout, 255 outputs, stored as the model's `cls_out`.
+- llama-server: a decision model of type `openjev`. The readout rows of the first 52
+  options are stored in the output matrix, at the tokens A-Z and a-z that llama.cpp
+  reads. The readout bias is dropped: llama.cpp has no place for it. The vision tower
+  becomes an mmproj file.
+The audio tower is not converted.
+
+Made with llama.cpp b13298. Needs Python 3.12 or newer and the Python packages of
+llama.cpp's convert_hf_to_gguf.py, with transformers 5.
 """
 
 import argparse
 import json
+import string
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Set
 
-# in scripts/requirements-convert.txt, not in the linters' environment
 # pylint: disable=import-error
 import torch  # type: ignore
 from safetensors import safe_open  # type: ignore
 from safetensors.torch import save_file  # type: ignore
+from tokenizers import Tokenizer
 
 # pylint: enable=import-error
 
-ROOT_PATH = Path(__file__).parent.parent
-LLAMA_CPP = ROOT_PATH / "src/llama_cpp_onicai_fork"
-DECISION_TYPE = "supersoniclabs-julia-2"  # src/decision.cpp: JULIA2_TYPE
+CANISTER = "canister"
+LLAMA_SERVER = "llama-server"
+DECISION_TYPES = {CANISTER: "supersoniclabs-julia-2", LLAMA_SERVER: "openjev"}
+LABELS = string.ascii_uppercase + string.ascii_lowercase  # the labels of `openjev`
+IMAGE_PIXELS = (65536, 1_638_400)  # runtime/julia2/vision.py
 # --outtype -> the name in the published file, the llama.cpp file type
 OUTTYPES = {"f16": ("f16", "MOSTLY_F16"), "q8_0": ("Q8_0", "MOSTLY_Q8_0")}
 
@@ -97,7 +104,7 @@ def read_tensor(f: Any, keys: Set[str], base: str) -> Any:
 def load(model_dir: Path, prefix: str) -> Dict[str, Any]:
     """The tensors below `prefix`, dequantized."""
     out = {}
-    for name in ("model.safetensors", "text.safetensors"):
+    for name in ("model.safetensors", "text.safetensors", "image.safetensors"):
         if not (model_dir / name).exists():
             continue
         with safe_open(str(model_dir / name), "pt") as f:
@@ -114,8 +121,10 @@ def load(model_dir: Path, prefix: str) -> Dict[str, Any]:
     return out
 
 
-def text_tensors(model_dir: Path, config: Dict[str, Any]) -> Dict[str, Any]:
-    """The trunk, with its layers renumbered, and the readout as the score head."""
+def text_tensors(
+    model_dir: Path, config: Dict[str, Any], target: str
+) -> Dict[str, Any]:
+    """The trunk, with its layers renumbered, and the readout."""
     text = config["text_config"]
     trunk = load(model_dir, "trunk.language_model.")
     layers = sorted(
@@ -129,26 +138,44 @@ def text_tensors(model_dir: Path, config: Dict[str, Any]) -> Dict[str, Any]:
         tensors[".".join(parts)] = value.contiguous()
 
     readout = load(model_dir, "readout.")
-    for part in ("weight", "bias"):
-        tensors[f"score.{part}"] = readout[f"readout.{part}"].float().contiguous()
+    if target == CANISTER:
+        for part in ("weight", "bias"):
+            tensors[f"score.{part}"] = readout[f"readout.{part}"].float().contiguous()
+    else:
+        weight = readout["readout.weight"].float()
+        tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer/tokenizer.json"))
+        head = torch.zeros(text["vocab_size"], weight.shape[1])
+        for i, label in enumerate(LABELS):
+            (token,) = tokenizer.encode(label, add_special_tokens=False).ids
+            head[token] = weight[i]
+        tensors["lm_head.weight"] = head
 
     text.update(
         num_hidden_layers=len(layers),
         layer_types=[text["layer_types"][i] for i in layers],
     )
-    text.update(tie_word_embeddings=True, mtp_num_hidden_layers=0)
-    config["tie_word_embeddings"] = True
+    text.update(tie_word_embeddings=target == CANISTER, mtp_num_hidden_layers=0)
+    config["tie_word_embeddings"] = target == CANISTER
     return tensors
 
 
-def model_class() -> Any:
-    """The converter's Qwen3.5 text model, with Julia-2's readout, prompt and type."""
-    sys.path[:0] = [str(LLAMA_CPP), str(LLAMA_CPP / "gguf-py")]
+def vision_tensors(model_dir: Path) -> Dict[str, Any]:
+    """The vision tower."""
+    return {
+        key.replace("trunk.visual.", "model.visual."): value.contiguous()
+        for key, value in load(model_dir, "trunk.visual.").items()
+    }
+
+
+def model_classes(llama_cpp: Path, target: str) -> Any:
+    """llama.cpp's converters of the text model and the vision tower, for Julia-2."""
+    sys.path[:0] = [str(llama_cpp), str(llama_cpp / "gguf-py")]
     # pylint: disable=import-error,import-outside-toplevel
     from conversion.base import gguf  # type: ignore
+    from conversion.pplx_decider import PplxDeciderVisionModel  # type: ignore
     from conversion.qwen import Qwen3_5TextModel  # type: ignore
 
-    class Julia2Model(Qwen3_5TextModel):  # type: ignore
+    class Julia2TextModel(Qwen3_5TextModel):  # type: ignore
         """Julia-2's trunk and readout."""
 
         model_arch = gguf.MODEL_ARCH.QWEN35
@@ -164,12 +191,13 @@ def model_class() -> Any:
         def set_gguf_parameters(self) -> None:
             """The parameters of the trunk and the readout."""
             super().set_gguf_parameters()
-            n_codes = self.model_tensors["score.weight"]().shape[0]
-            self.gguf_writer.add_embedding_length_out(n_codes)
-            self.gguf_writer.add_decision_type(DECISION_TYPE)
+            if target == CANISTER:
+                n_codes = self.model_tensors["score.weight"]().shape[0]
+                self.gguf_writer.add_embedding_length_out(n_codes)
+            self.gguf_writer.add_decision_type(DECISION_TYPES[target])
 
         def modify_tensors(self, data_torch: Any, name: str, bid: Any) -> Any:
-            """score.* is the readout, the rest is the trunk."""
+            """score.* is the canister's readout, the rest is the trunk."""
             if name.startswith("score."):
                 suffix = "." + name.rsplit(".", maxsplit=1)[-1]
                 cls_out = gguf.MODEL_TENSOR.CLS_OUT
@@ -177,41 +205,73 @@ def model_class() -> Any:
                 return
             yield from super().modify_tensors(data_torch, name, bid)
 
-    return Julia2Model, gguf.LlamaFileType
+    # pylint: disable-next=too-few-public-methods
+    class Julia2VisionModel(PplxDeciderVisionModel):  # type: ignore
+        """Julia-2's vision tower."""
+
+        _IMAGE_PIXELS = IMAGE_PIXELS
+
+    return Julia2TextModel, Julia2VisionModel, gguf.LlamaFileType
 
 
-def main() -> int:
-    """Converts the model to each requested type."""
-    parser = argparse.ArgumentParser(description="Convert Julia-2 to GGUF")
-    parser.add_argument("model_dir", type=Path, help="the downloaded model")
-    parser.add_argument("out_dir", type=Path, help="where to write the GGUF files")
-    parser.add_argument("--name", choices=["Julia-2", "Julia-2-Flash"], required=True)
-    parser.add_argument(
-        "--outtype", nargs="+", choices=list(OUTTYPES), default=list(OUTTYPES)
-    )
-    args = parser.parse_args()
-
-    trunk_config = args.model_dir / "trunk/config.json"
-    config = json.loads(trunk_config.read_text(encoding="utf-8"))
-    tensors = text_tensors(args.model_dir, config)
-    converter, file_types = model_class()
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-
+def write(
+    args: argparse.Namespace, tensors: Dict[str, Any], config: Any, jobs: Any
+) -> None:
+    """Writes one GGUF per job: (converter, file type, file name)."""
     with tempfile.TemporaryDirectory(dir=args.out_dir) as tmp_name:
         tmp = Path(tmp_name)
         for path in (args.model_dir / "tokenizer").iterdir():
             (tmp / path.name).symlink_to(path.resolve())
         save_file(tensors, str(tmp / "model.safetensors"), {"format": "pt"})
         (tmp / "config.json").write_text(json.dumps(config), encoding="utf-8")
-
-        for outtype in args.outtype:
-            suffix, file_type = OUTTYPES[outtype]
-            outfile = args.out_dir / f"{args.name}-canister-{suffix}.gguf"
+        for converter, file_type, name in jobs:
+            outfile = args.out_dir / name
             with torch.inference_mode():
-                converter(
-                    tmp, file_types[file_type], outfile, model_name=args.name
-                ).write()
+                converter(tmp, file_type, outfile, model_name=args.name).write()
             print(f"Wrote {outfile}")
+
+
+def main() -> int:
+    """Converts the model to each requested type."""
+    parser = argparse.ArgumentParser(description="Convert Julia-2 to GGUF")
+    parser.add_argument("llama_cpp", type=Path, help="the llama.cpp folder")
+    parser.add_argument("model_dir", type=Path, help="the downloaded model")
+    parser.add_argument("out_dir", type=Path, help="where to write the GGUF files")
+    parser.add_argument("--name", choices=["Julia-2", "Julia-2-Flash"], required=True)
+    parser.add_argument(
+        "--target",
+        choices=[CANISTER, LLAMA_SERVER],
+        default=CANISTER,
+        help="the program that runs the files (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--outtype",
+        nargs="+",
+        choices=list(OUTTYPES),
+        default=list(OUTTYPES),
+        help="the types of the text model (default: all)",
+    )
+    args = parser.parse_args()
+
+    def config() -> Any:
+        path = args.model_dir / "trunk/config.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    text_model, vision_model, types = model_classes(args.llama_cpp, args.target)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    stem = args.name + ("-canister" if args.target == CANISTER else "")
+
+    text_config = config()
+    tensors = text_tensors(args.model_dir, text_config, args.target)
+    jobs = [
+        (text_model, types[file_type], f"{stem}-{suffix}.gguf")
+        for suffix, file_type in (OUTTYPES[outtype] for outtype in args.outtype)
+    ]
+    write(args, tensors, text_config, jobs)
+
+    if args.target == LLAMA_SERVER:
+        jobs = [(vision_model, types["MOSTLY_F16"], f"mmproj-{stem}-f16.gguf")]
+        write(args, vision_tensors(args.model_dir), config(), jobs)
     return 0
 
 
