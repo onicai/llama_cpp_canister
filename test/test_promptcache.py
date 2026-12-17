@@ -396,3 +396,59 @@ def test__stamp_uploaded_prompt_cache_anonymous(identity_anonymous: Dict[str, st
         '(record { promptcache = "test.cache"; stamp = ""; filesha256 = "" })',
     )
     assert response == norm('(variant { Err = variant { Other = "Access Denied" } })')
+
+
+@pytest.mark.parametrize("name", ["../x.cache", "/../../x/sessions/x.cache", "sub/../../x.cache"])
+def test__name_outside_the_callers_folder_refused(network: str, name: str) -> None:
+    refused = "Invalid prompt cache file name"
+    blob = 'chunk = blob "\\01"; chunksize = 1 : nat64; offset = 0 : nat64'
+    args = f'(record {{ args = vec {{"--prompt-cache"; "{name}"}} }})'
+    for method, arg in (
+        ("copy_prompt_cache", f'(record {{ from = "{name}"; to = "copy.cache" }})'),
+        ("copy_prompt_cache", f'(record {{ from = "test.cache"; to = "{name}" }})'),
+        ("upload_prompt_cache_chunk", f'(record {{ promptcache = "{name}"; {blob} }})'),
+        ("uploaded_prompt_cache_details", f'(record {{ promptcache = "{name}" }})'),
+        ("remove_prompt_cache", args),
+        ("new_chat", args),
+        ("run_update", args),
+    ):
+        response = _call(network, method, arg)
+        assert "Err" in response and refused in response, f"{method}: {response}"
+
+
+def test__options_that_need_an_admin(network: str, identity_non_controller: Dict[str, str]) -> None:
+    other = identity_non_controller["identity"]
+
+    def run_as_other(args: str) -> str:
+        return call_canister_api(
+            icp_yaml_path=ICP_YAML_PATH,
+            canister_name=CANISTER_NAME,
+            canister_method="run_update",
+            canister_argument=f'(record {{ args = vec {{"--prompt-cache"; "other.cache"; "-n"; "1"; {args}}} }})',
+            network=network,
+            identity=other,
+            timeout_seconds=300,
+        )
+
+    assert "Ok" in _call(network, "set_access", "(record { level = 1 : nat16 })")
+    try:
+        for option in ("-f", "--log-file", "--log_file", "--model", "--grammar-file", "--hf-repo", "--log-disable"):
+            response = run_as_other(f'"{option}"; "models/tiny.gguf"')
+            assert "status_code = 401" in response and "needs a controller" in response, response
+        response = run_as_other('"-p"; "Joe"')
+        assert "status_code = 200" in response, response
+        # test_files.py compares the whole listing of .canister_cache
+        call_canister_api(
+            icp_yaml_path=ICP_YAML_PATH,
+            canister_name=CANISTER_NAME,
+            canister_method="remove_prompt_cache",
+            canister_argument='(record { args = vec {"--prompt-cache"; "other.cache"} })',
+            network=network,
+            identity=other,
+        )
+        folder = f".canister_cache/{identity_non_controller['principal']}"
+        for path in (f"{folder}/sessions", folder):
+            response = _call(network, "filesystem_remove", f'(record {{ filename = "{path}" }})')
+            assert "Ok" in response, response
+    finally:
+        assert "Ok" in _call(network, "set_access", "(record { level = 0 : nat16 })")

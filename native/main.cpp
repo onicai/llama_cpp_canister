@@ -53,6 +53,7 @@ int main() {
   test_run_update_full(mockIC);
   test_prompt_cache_format(mockIC);
   test_prompt_cache_restore(mockIC);
+  test_admin_options(mockIC);
   test_qwen2(mockIC);
   test_qwen3(mockIC);
   test_utf8(mockIC);

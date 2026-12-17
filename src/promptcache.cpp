@@ -338,6 +338,20 @@ bool get_canister_path_session(const std::string &path_session,
   error_msg = "";
 
   if (!path_session_.empty()) {
+    // The name may have sub-folders, but it must stay in the caller's folder.
+    // File system calls stop at a NUL, so it would hide the rest of the name.
+    if (path_session_.find('\0') != std::string::npos) {
+      error_msg = "Invalid prompt cache file name: it has a NUL byte.";
+      return false;
+    }
+    for (const auto &part : std::filesystem::path(path_session_)) {
+      if (part == "..") {
+        error_msg = "Invalid prompt cache file name, '..' is not allowed: " +
+                    path_session_;
+        return false;
+      }
+    }
+
     // Remove all leading '/'
     size_t pos = path_session_.find_first_not_of('/');
     if (pos != std::string::npos) {
@@ -373,6 +387,8 @@ void remove_prompt_cache() {
   std::string principal_id = caller.get_text();
 
   auto [argc, argv, args] = get_args_for_main(ic_api);
+
+  if (reject_admin_options(ic_api, argc, argv.data())) return;
 
   // Get the cache filename from --prompt-cache in args
   common_params params;

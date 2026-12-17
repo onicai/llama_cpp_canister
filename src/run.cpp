@@ -71,6 +71,8 @@ void new_chat() {
   // Parse the arguments
   auto [argc, argv, args] = get_args_for_main(ic_api);
 
+  if (reject_admin_options(ic_api, argc, argv.data())) return;
+
   // (-) gets the cache filename from --prompt-cache in args
   // (-) opens log file from --log-file in args
   common_params params;
@@ -92,6 +94,19 @@ void new_chat() {
   }
 
   // -----------------------------------------------------------
+  // Each principal has their own cache folder. A bad name is refused before the
+  // saved chats change.
+  std::string path_session = params.path_prompt_cache;
+  std::string canister_path_session;
+  if (!get_canister_path_session(path_session, principal_id,
+                                 canister_path_session, error_msg)) {
+    send_output_record_result_error_to_wire(
+        ic_api, Http::StatusCode::InternalServerError, error_msg);
+    return;
+  }
+  path_session = canister_path_session;
+
+  // -----------------------------------------------------------
   // Create a new file to save this chat for this principal
   if (is_db_chats_active() && !db_chats_new(principal_id, error_msg)) {
     send_output_record_result_error_to_wire(
@@ -105,18 +120,6 @@ void new_chat() {
         ic_api, Http::StatusCode::InternalServerError, error_msg);
     return;
   }
-
-  // -----------------------------------------------------------
-  // Each principal has their own cache folder
-  std::string path_session = params.path_prompt_cache;
-  std::string canister_path_session;
-  if (!get_canister_path_session(path_session, principal_id,
-                                 canister_path_session, error_msg)) {
-    send_output_record_result_error_to_wire(
-        ic_api, Http::StatusCode::InternalServerError, error_msg);
-    return;
-  }
-  path_session = canister_path_session;
 
   // A new chat starts from a clean slate: drop any half-codepoint left over from
   // a previous conversation on this session. Key it exactly as run() does -
@@ -196,6 +199,8 @@ static bool run_request_from_wire(IC_API &ic_api, bool is_query,
   req.argc = argc;
   req.argv = std::move(argv);
   req.args = std::move(args);
+
+  if (reject_admin_options(ic_api, req.argc, req.argv.data())) return false;
 
   if (!common_params_parse(req.argc, req.argv.data(), req.params,
                            LLAMA_EXAMPLE_COMPLETION, print_usage)) {

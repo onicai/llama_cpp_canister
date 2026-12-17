@@ -1,5 +1,6 @@
 #include "utils.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <string>
 
+#include "auth.h"
 #include "http.h"
 #include "ic_api.h"
 
@@ -14,6 +16,7 @@
 // because cpp_include_dirs lists .../fork/src before .../fork/common.
 #include "common/unicode.h"
 // "common/" prefix: a bare "common.h" resolves to ggml/src/ggml-cpu/common.h
+#include "common/arg.h"
 #include "common/common.h"
 
 #include <map>
@@ -67,6 +70,55 @@ get_args_for_main(IC_API &ic_api) {
   // }
 
   return std::make_tuple(argc, std::move(argv), std::move(args));
+}
+
+// The first option in the args that needs an admin, or "": --log-disable, and
+// any option that names a file or a model. Walks the args as
+// common_params_parse_ex does, with llama.cpp's own option table, whose value
+// hints say what an option names (FNAME, JINJA_TEMPLATE_FILE, MODEL_URL,
+// <user>/<model>, ...).
+static std::string find_admin_option(int argc, char **argv) {
+  common_params params;
+  const common_params_context ctx =
+      common_params_parser_init(params, LLAMA_EXAMPLE_COMPLETION);
+  std::map<std::string, const common_arg *> options;
+  for (const auto &opt : ctx.options) {
+    for (const char *name : opt.args)
+      options[name] = &opt;
+    for (const char *name : opt.args_neg)
+      options[name] = &opt;
+  }
+
+  for (int i = 1; i < argc; ++i) {
+    std::string name = argv[i];
+    if (name.starts_with("--"))
+      std::replace(name.begin(), name.end(), '_', '-');
+    const auto it = options.find(name);
+    if (it == options.end()) return ""; // the parser stops here with an error
+    const common_arg &opt = *it->second;
+
+    if (name == "--log-disable") return name;
+    const std::string hint = opt.value_hint ? opt.value_hint : "";
+    for (const char *file_hint :
+         {"FNAME", "FILE", "PATH", "DIR", "MODEL_URL", "<model>"}) {
+      if (hint.find(file_hint) != std::string::npos && name != "--prompt-cache")
+        return name;
+    }
+    if (opt.handler_void || opt.handler_bool) continue;
+    i += opt.handler_str_str ? 2 : 1;
+  }
+  return "";
+}
+
+bool reject_admin_options(IC_API &ic_api, int argc, char **argv) {
+  if (has_admin_update_role(ic_api)) return false;
+  const std::string option = find_admin_option(argc, argv);
+  if (option.empty()) return false;
+  send_output_record_result_error_to_wire(
+      ic_api, Http::StatusCode::Unauthorized,
+      "Access Denied: " + option +
+          " needs a controller or the AdminUpdate role.");
+  return true;
 }
 
 bool take_embedding_args(int &argc, char **argv, EmbeddingArgs &out,
