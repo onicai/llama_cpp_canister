@@ -31,7 +31,7 @@ from typing import Any, Dict, Set
 import torch  # type: ignore
 from safetensors import safe_open  # type: ignore
 from safetensors.torch import save_file  # type: ignore
-from tokenizers import Tokenizer
+from tokenizers import Tokenizer  # type: ignore[import-not-found,unused-ignore]
 
 # pylint: enable=import-error
 
