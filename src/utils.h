@@ -42,6 +42,17 @@ bool open_ofstream(const std::string &f_name,
 std::tuple<int, std::vector<char *>, std::unique_ptr<std::vector<std::string>>>
 get_args_for_main(IC_API &ic_api);
 
+// Replies 401 and returns true when the args hold an option that needs a
+// controller or an AdminUpdate admin, and the caller is neither:
+//  - one that names a file or a model (--file, --log-file, --model, --hf-repo):
+//    the path reaches every file of the canister, and a model option frees the
+//    loaded model;
+//  - --log-disable: it pauses the log of the whole canister, as log_pause does.
+// Call it before common_params_parse, which already opens the files.
+// --prompt-cache is allowed: get_canister_path_session() keeps it in the
+// caller's own folder.
+bool reject_admin_options(IC_API &ic_api, int argc, char **argv);
+
 struct common_params;
 
 // --embedding (--embeddings) and --pooling rank, as llama-server and

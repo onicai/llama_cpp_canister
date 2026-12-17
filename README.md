@@ -705,6 +705,7 @@ scripts/monitor_logs.sh --network production
 For debug purposes, you can tell the canister to log to a file and download it afterwards.
 
 Pass `"--log-file"; "main.log";` to each `run_update` call.
+This needs a controller or an admin with the `AdminUpdate` role.
 
 Afterwards, you can download the `main.log` file from the canister with:
 
@@ -800,7 +801,7 @@ Next to each prompt cache file `<name>` the canister keeps two small sidecar fil
 
 `remove_prompt_cache` and `copy_prompt_cache` remove and copy the sidecars together with the cache. A cache written before v0.23.0 has no `.logits` file; it gets one after its next call.
 
-Each caller of the llama_cpp_canister has its own cache folder, and has the following endpoints available to manage their prompt-cache files:
+Each caller of the llama_cpp_canister has its own cache folder. A prompt-cache file name may have sub-folders, but a name with a `..` part is refused with an `Err`. The caller has the following endpoints available to manage their prompt-cache files:
 
 ```bash
 # Remove a prompt cache file from the caller's cache folder
@@ -1007,6 +1008,19 @@ icp canister call llama_cpp -e local get_access '()'
 
 # A caller can check its access rights with
 icp canister call llama_cpp -e local check_access '()'
+```
+
+Callers who get access this way cannot pass `--log-disable`, or llama.cpp options that
+name a file or a model, such as `--file`, `--log-file`, `--grammar-file`, `--model` or
+`--hf-repo`: those need a controller or an admin with the `AdminUpdate` role.
+`--prompt-cache` is allowed, in the caller's own cache folder. For example:
+
+```bash
+icp canister call llama_cpp -e local run_update '(record {
+  args = vec { "--prompt-cache"; "prompt.cache"; "--log-file"; "main.log"; "-p"; "Hi" }
+})'
+# -> Err, with status_code = 401 and
+#    error = "Access Denied: --log-file needs a controller or the AdminUpdate role."
 ```
 
 The access level and the admin roles (`assignAdminRole`) are saved in the
