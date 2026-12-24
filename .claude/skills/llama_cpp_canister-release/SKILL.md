@@ -163,7 +163,9 @@ A resumed release runs step 1's account check, and continues here on the release
    (`git merge-base origin/main origin/release/v<NEW_VERSION>`) before you start, then run
    `/claude-security` "Scan changes" at high effort on the review PR. Record the noted sha as
    `scanned base: <sha>` in a comment on the release PR.
-4. Fix the findings of both like the other reviews'. A code fix goes through its own PR into
+4. A vulnerability in a released version is handled as "Security vulnerabilities" in
+   `README-Release-Guide.md` says: read it before you push or post anything about the flaw, the
+   fix included. Fix the other findings of both like the other reviews'. A code fix goes through its own PR into
    `main`; it leaves the release notes alone, which live on the release branch. Then rebase the
    release branch on it, and update the notes there when the fix changes what an app must know:
 
@@ -185,8 +187,7 @@ A resumed release runs step 1's account check, and continues here on the release
    ```
 5. Post what each review found and what was done about it as a comment on the release PR
    (`gh pr comment <release PR#> --body-file <file>`). Leave out a vulnerability in a released
-   version: follow "Security vulnerabilities" in `README-Release-Guide.md`, and ask the user
-   before you request a CVE or publish an advisory.
+   version (item 4).
 6. Do not merge it yourself unless the user says so. Squash-merge with the bare tag as the
    subject, so `scripts/make-release-desc.sh` leaves it out of the next changelog. When the
    user merges in the GitHub UI instead, tell them to replace the default subject

@@ -22,9 +22,8 @@ fixes. To get a fix, upgrade your canister to the fixed release.
   another caller's data or stop the canister.
 - Not something only the canister's own controller can do: a controller already
   has full access to the canister and its files.
-- For a flaw in llama.cpp itself, report to
-  [llama.cpp](https://github.com/ggml-org/llama.cpp/security). When in doubt, or
-  when it is in our changes to llama.cpp, report it here.
+- A flaw in llama.cpp that affects this canister also counts, whether it is in our
+  changes or in llama.cpp itself: report it here.
 
 Confirmed vulnerabilities in a released version are published as
 [security advisories](https://github.com/onicai/llama_cpp_canister/security/advisories), with a
