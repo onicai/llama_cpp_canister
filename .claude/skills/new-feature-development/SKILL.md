@@ -63,9 +63,8 @@ named `release/v*`.
   (or `CanisterUpdate`). Gate sensitive endpoints with the `has_admin_*` helpers
   and `send_access_denied_api_error`.
 - Timer callbacks run inside icpp-pro's own `IC_API` frame, in a call of the
-  canister to itself, so `get_caller()` is the canister. They MUST NOT construct
-  their own `IC_API` — call raw `ic0.h` imports for system calls, and
-  `IC_API::time()` (static) for time.
+  canister to itself. They MUST NOT construct their own `IC_API` — call raw
+  `ic0.h` imports for system calls, and `IC_API::time()` (static) for time.
 - Add types + service methods to `src/llama_cpp.did`. Reuse existing result
   types (`ApiError`, `StatusCodeRecordResult`) where they fit.
 - `icpp.toml` auto-globs `src/*.cpp` and `native/*.cpp` — no build-config edit
@@ -160,7 +159,7 @@ pytest -vv --network local --identity "$ICPP_PRO_TEST_IDENTITY" test/test_<featu
 ```bash
 make all-static   # cpp-format + python format/lint/type
 make test-llm-native   # native MockIC
-make test-llm-wasm     # qa_deploy_and_pytest (deploys tiny model, runs pytest suites)
+make test-llm-wasm     # qa_deploy_and_pytest: the suites of every model, needs all their files (QA_GROUP=main, qwen3 or ic0502-replay: one group)
 # or all three at once:
 make all-tests
 ```

@@ -16,8 +16,8 @@ Semantics:
 This is wired into scripts/qa_deploy_and_pytest.py as the group `ic0502-replay`
 (uploads Qwen2.5-0.5B, deploys, runs this file): `make test-llm-wasm` runs it, and
 cicd-linux in a job of its own, both with 5 conversations unless
-IC0502_REPRO_CYCLES says otherwise. A longer soak is a MANDATORY pre-upgrade gate -- see README-contributors-guide.md, bug
-class 3. The tiny/gemma QA iterations never reproduced this bug; it needs the
+IC0502_REPRO_CYCLES says otherwise. A longer soak is a MANDATORY pre-upgrade
+gate -- see README-contributors-guide.md, bug class 3. The tiny/gemma QA iterations never reproduced this bug; it needs the
 fleet model + realistic churn + many reuse cycles.
 
 Setup (once, outside pytest — see TMP-HANDOVER-IC0502-funnAI-test-harness.md):

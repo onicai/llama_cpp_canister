@@ -7,8 +7,8 @@ Devanagari as byte-level tokens, so a max_tokens chunk boundary lands inside a
 multi-byte codepoint. See TMP-HANDOVER-hindi-utf8-chunking.md.
 
 NOT run in CI: the Qwen3 group of scripts/qa_deploy_and_pytest.py runs only
-test_qwen3.py. The counterpart in CI is test/test_tiny_stories_utf8.py, which reproduces the same boundary split on the
-tiny model. Run this one locally before a release:
+test_qwen3.py. The counterpart in CI is test/test_tiny_stories_utf8.py, which
+reproduces the same boundary split on the tiny model. Run this one locally before a release:
 
   # deploy llama_cpp, upload Qwen3-0.6B-Q8_0 as models/model.gguf, then:
   $ pytest -vv --network local --identity llama-cpp-testing test/test_qwen3_hindi.py

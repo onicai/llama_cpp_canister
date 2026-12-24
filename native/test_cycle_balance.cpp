@@ -156,6 +156,27 @@ void test_cycle_balance(MockIC &mockIC) {
   extra_failures += expect_true("[stop] timer id reset after stop",
                                 g_cycle_balance_timer_id == 0);
 
+  // -----------------------------------------------------------------------
+  // Scenario 5: the armed timer refreshes the snapshot after its hour, through
+  // canister_global_timer, as the IC fires it.
+  // -----------------------------------------------------------------------
+  const uint64_t one_hour_ns = 3'600'000'000'000ULL;
+  ic0mock_set_time_override(1000);
+  mockIC.run_test("cycle_balance_start_timer (timer-fires scenario)",
+                  cycle_balance_start_timer, EMPTY_INPUT, "", silent_on_trap,
+                  controller_principal);
+  extra_failures += expect_eq_u64("[timer-fires] snapshot taken at start",
+                                  g_cycle_balance_updated_at_ns, 1000);
+
+  ic0mock_set_time_override(1000 + one_hour_ns);
+  mockIC.run_test("canister_global_timer (cycle balance)",
+                  canister_global_timer, EMPTY_INPUT, "", silent_on_trap,
+                  controller_principal);
+  extra_failures +=
+      expect_eq_u64("[timer-fires] snapshot refreshed",
+                    g_cycle_balance_updated_at_ns, 1000 + one_hour_ns);
+  ic0mock_clear_time_override();
+
   // Cleanup so leftover timers/state do not affect later tests.
   IC_API::cancel_all_timers();
   g_cycle_balance_timer_id = 0;

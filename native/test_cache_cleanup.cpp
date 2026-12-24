@@ -295,8 +295,9 @@ void test_cache_cleanup(MockIC &mockIC) {
   // Scenario 4c: Recurring timer actually fires the cleanup body after the
   // configured period elapses, driven through canister_global_timer, as the
   // IC does. It calls the canister itself for each due timer; run_test
-  // delivers that call, so the callback has run when it returns. We pin IC_API::time() (which the timer scheduler uses for deadline math)
-  // via ic0mock_set_time_override so the test is fully deterministic — no
+  // delivers that call, so the callback has run when it returns. We pin
+  // IC_API::time() (which the timer scheduler uses for deadline math) via
+  // ic0mock_set_time_override so the test is fully deterministic — no
   // wall-clock sleeps. The cleanup body's age comparison uses host
   // file_clock and is independent of the IC time override; with no files
   // in the directory, the body just bumps g_cleanup_runs.
@@ -327,11 +328,9 @@ void test_cache_cleanup(MockIC &mockIC) {
         "[timer-fires] cleanup body ran exactly once via timer dispatch",
         g_cleanup_runs - runs_before, 1);
 
-    // A second dispatch at the same now fires again (recurring with 1ns
-    // period leaves the next deadline at 1001 + advance*period; advance
-    // is computed in the catch-up math which always lands strictly past
-    // now_ns). Drive a third dispatch with a further-advanced clock to
-    // confirm the recurring nature: a one-shot would NOT fire again.
+    // The next deadline is strictly past the time of the first dispatch.
+    // Dispatch again with a further-advanced clock to confirm the recurring
+    // nature: a one-shot would NOT fire again.
     ic0mock_set_time_override(3000);
     mockIC.run_test("canister_global_timer (second fire)",
                     canister_global_timer, EMPTY_INPUT, "", silent_on_trap,
