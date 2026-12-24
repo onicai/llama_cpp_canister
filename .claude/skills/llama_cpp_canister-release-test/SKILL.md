@@ -22,8 +22,8 @@ on Qwen2.5-0.5B.
 gh workflow run release-test.yml --repo onicai/llama_cpp_canister -f tag=<TAG>
 ```
 
-Add `-f replay_cycles=50` for the first release on a new llama.cpp: `LLAMA_CPP_COMMIT` in
-`version_fork.env` differs from the one at the previous release tag.
+Add `-f replay_cycles=50` while `LLAMA_CPP_COMMIT` in `version_fork.env` differs from the one at
+the last full release (not an rc): every candidate on a new llama.cpp, and its final release.
 
 Without a tag it tests the latest release, which is never a prerelease: name a release candidate
 by its tag. The command prints the URL of the run (`gh` 2.87.0 or later). Wait for that run in the

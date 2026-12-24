@@ -11,7 +11,7 @@ on:
         description: "Release to test (e.g. v0.26.0, or v0.27.0rc1). Empty: the latest release, which is never a prerelease"
         required: false
       replay_cycles:
-        description: "Conversations in the IC0502 replay. 50 or more for the first release on a new llama.cpp"
+        description: "Conversations in the IC0502 replay. 50 or more for the releases on a new llama.cpp, see README-Release-Guide.md"
         required: false
         default: "5"
   # A change to this workflow tests itself, on the latest release.
