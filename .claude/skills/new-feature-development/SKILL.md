@@ -205,7 +205,7 @@ has nothing left to address:
 2. `/security-review` on the branch diff.
 
 Commit the fixes they make, then push and open the PR into `main`
-(`git push -u origin feature/<name>`, `gh pr create`); its description lists
+(`git push -u origin HEAD`, `gh pr create`); its description lists
 what each review found and what was done about it. A vulnerability in a released version is
 handled as "Security vulnerabilities" in `README-Release-Guide.md` says: read it before you
 push or post anything about the flaw. CodeRabbit also reviews the PR on GitHub,
@@ -218,8 +218,10 @@ When the change touches `CLAUDE.md`, skills or other instruction files, also run
 
 `cicd-linux` (static checks, and the wasm QA against the Docker-built wasm) and `cicd-mac`
 (the native exact-token tests) start on a push that changes the paths they list; each takes
-45 to 55 minutes. Both must be green on the last commit of a change to code. Wait for them in
-the background, one wait per run:
+45 to 55 minutes. Both must be green on the last commit that changes code or tests. When the paths kept one from
+starting on that commit, start it on the branch:
+`gh workflow run <cicd-linux.yml or cicd-mac.yml> --repo onicai/llama_cpp_canister --ref <branch>`.
+Wait for them in the background, one wait per run:
 
 ```bash
 gh run list --repo onicai/llama_cpp_canister --commit <full sha>
