@@ -218,20 +218,22 @@ When the change touches `CLAUDE.md`, skills or other instruction files, also run
 
 `cicd-linux` (static checks, and the wasm QA against the Docker-built wasm) and `cicd-mac`
 (the native exact-token tests) start on a push that changes the paths they list; each takes
-45 to 55 minutes. When the pull request changes a path that either workflow lists, both must
-be green on its head, or on an earlier commit since which no listed path changed
+45 to 55 minutes. When the pull request changes code, tests, or a build or deploy file
+(`wasi-shims/`, `icp.yaml` and `version_clang.txt` too, which the workflows do not list), both
+must be green on its head, or on an earlier commit since which only docs or skills changed
 (`git diff --stat <sha> HEAD`). When the paths kept one from starting, start it on the branch:
 `gh workflow run <cicd-linux.yml or cicd-mac.yml> --repo onicai/llama_cpp_canister --ref <branch>`.
 That run tests the branch's tip: wait for it by the URL the command prints.
-Wait for them in the background, one wait per run:
+
+Wait for the runs in the background, one wait per run:
 
 ```bash
 gh run list --repo onicai/llama_cpp_canister --commit <full sha>
 gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>
 ```
 
-Use the maintainer's own wait tool instead when their instructions describe one. A non-zero exit is not yet a red run: the watch also ends on a
-failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
+Use the maintainer's own wait tool instead when their instructions describe one. A non-zero
+exit is not yet a red run: the watch also ends on a failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
 and start the wait again unless the status is `completed`.
 Fix what fails, and review the fix before you push it.
 
