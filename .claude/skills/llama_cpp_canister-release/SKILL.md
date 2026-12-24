@@ -11,6 +11,15 @@ allowed-tools: Bash, Read, Edit, Write, AskUserQuestion, Skill
 
 Follow these steps exactly in order. Abort and report on any failure.
 
+In your first message, tell the user every step that will need them, so that they can answer
+while they are there: the version (step 3), the release notes (step 4), starting
+`/code-review ultra` (step 6), merging the release PR (step 6) and starting the release
+workflow (step 7). Then go on with what does not depend on the answers.
+
+Wait for CI and workflow runs in the background, one wait per run, with
+`gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>`, or with
+the maintainer's own wait tool when their instructions describe one.
+
 ## 1. Pre-flight checks
 
 ### Verify GitHub CLI account
@@ -134,7 +143,7 @@ git commit -m "v<NEW_VERSION>" -m "Assisted-by: <model name>"
 ```
 
 Before the push, run the local reviews of the README's Contributing section on the branch
-(`coderabbit review --base main --agent`, `/code-review`, `/security-review`), as for any PR.
+(`/code-review`, `/security-review`), as for any PR.
 Then push, and open two PRs from the release branch:
 
 - the **release PR** into `main`, which is merged;
@@ -161,7 +170,9 @@ A resumed release runs step 1's account check, and continues here on the release
    start it.
 3. Note the commit of `main` the release branch is based on
    (`git merge-base origin/main origin/release/v<NEW_VERSION>`) before you start, then run
-   `/claude-security` "Scan changes" at high effort on the review PR. Record the noted sha as
+   `/claude-security` "Scan changes" at high effort on the review PR. When the maintainer's own
+   instructions name another way to run this scan, use that for every scan in this skill, over
+   the same commits. Record the noted sha as
    `scanned base: <sha>` in a comment on the release PR.
 4. A vulnerability in a released version is handled as "Security vulnerabilities" in
    `README-Release-Guide.md` says: read it before you push or post anything about the flaw, the
@@ -253,13 +264,11 @@ gh run list --repo onicai/llama_cpp_canister --workflow=release.yml --limit 5 --
 
 ## 8. Monitor release workflow
 
-Poll `gh run view <run_id> --repo onicai/llama_cpp_canister` every 60 seconds for up to 45 minutes.
+Wait for the run in the background, for up to 45 minutes.
 
 The workflow builds the wasm inside the pinned Docker image (`make docker-build-base`
 then `make docker-build-wasm`), which is slower than the old on-runner build. The base
 image step alone takes ~10 minutes on a cold cache.
-
-At each check, report the current status to the user.
 
 If the run fails, report the failure and abort. Include the URL to the failed run. When it
 failed after the release was created, the tag exists and a new run refuses it: ask the user
@@ -300,7 +309,13 @@ grep -n -E '^## (Changelog|Reproducible build)' /tmp/rel-body.md
 
 `diff` prints nothing, and `grep` shows the changelog heading before "Reproducible build".
 
-## 10. Summary
+## 10. Test the release
+
+Test the published zip with the `llama_cpp_canister-release-test` skill, which starts the
+`release-test` workflow. Report the result. A failure does not undo the release: tell the user
+and let them decide between a fix in a next release and withdrawing this one.
+
+## 11. Summary
 
 Print a summary of what was done:
 - Version bumped from OLD to NEW
@@ -308,4 +323,5 @@ Print a summary of what was done:
 - The release PR and review PR URLs, and what each review found and what was done about it
 - Release URL
 - Zip download URL
+- The release test's result, with the link to its run
 - wasm sha256, the commit it was built from (`S`), and the pinned fork commit

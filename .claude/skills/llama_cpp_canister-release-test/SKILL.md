@@ -1,6 +1,6 @@
 ---
 name: llama_cpp_canister-release-test
-description: Test a llama_cpp_canister release zip end-to-end (Qwen3-0.6B default flow)
+description: Test a published llama_cpp_canister release zip end-to-end, in CI by default (Qwen3-0.6B default flow)
 disable-model-invocation: false
 user-invocable: true
 argument-hint: [release-tag]
@@ -10,8 +10,34 @@ allowed-tools: Bash, Read, AskUserQuestion
 # Test llama_cpp_canister Release
 
 Tests that a release zip contains everything needed and works end-to-end, using the
-**Qwen3-0.6B** default flow (v0.13.0+). Follow these steps in order. Abort and report on
-any failure — except the known local flake called out in step 8.
+**Qwen3-0.6B** default flow (v0.13.0+).
+
+## In CI (the default)
+
+The `release-test` workflow tests a published zip: the hashes, the deploy, the model upload with
+the zip's own scripts, `test/test_qwen3.py`, and the funnAI replay of `test/test_ic0502_repro.py`
+on Qwen2.5-0.5B.
+
+```bash
+gh workflow run release-test.yml --repo onicai/llama_cpp_canister -f tag=<TAG>
+```
+
+Without a tag it tests the latest release, which is never a prerelease: name a release candidate
+by its tag. The command prints the URL of the run (`gh` 2.87.0 or later). Wait for that run in the
+background, for up to 4 hours:
+
+```bash
+gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>
+```
+
+Report the tag, the result of both jobs, whether a job warned that it re-ran the known
+`test__multi_turn_recall` flake, and the link to the run. On a failure, read the log
+(`gh run view <run id> --repo onicai/llama_cpp_canister --log-failed`) and report the cause.
+
+## By hand
+
+Use the steps below only when the user asks for a run on their own machine, for example to debug a
+red workflow run. Follow them in order. Abort and report on any failure, except the known local flake called out in step 8.
 
 ## 1. Download & unzip release
 
@@ -58,11 +84,10 @@ release is not trustworthy.
 icp-cli runs one local network **per project** and has no `--clean` flag. The
 clean-slate equivalent is to stop the network and remove the disposable cache. NEVER
 remove `.icp/data` — it holds committed mainnet id mappings; only `.icp/cache` is
-disposable:
+disposable. Never kill `pocket-ic` processes by name: they can belong to other projects.
 
 ```bash
 icp network stop 2>/dev/null || true   # exits non-zero when none is running — that's fine
-pkill -f pocket-ic 2>/dev/null || true
 rm -rf .icp/cache
 ```
 

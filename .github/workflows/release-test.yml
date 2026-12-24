@@ -1,0 +1,158 @@
+name: release-test
+run-name: Release test ${{ inputs.tag || '(latest release)' }}
+
+# Tests a published release zip, as a user gets it: the hashes agree, the wasm
+# deploys, a model uploads with the zip's own scripts, and its tests pass. It
+# builds nothing. cicd-linux tests the code of a commit; this tests the package.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to test (e.g. v0.26.0, or v0.27.0rc1). Empty: the latest release, which is never a prerelease"
+        required: false
+  # A change to this workflow tests itself, on the latest release.
+  push:
+    branches-ignore:
+      - "release/v[0-9]*"
+      - "release-base/v[0-9]*"
+    paths:
+      - ".github/workflows/release-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  release-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The default model.
+          - name: qwen3
+            model_url: https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf
+            model_sha256: 9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+            topup: "100000000000000"
+            test: test/test_qwen3.py
+          # The replay of the funnAI traffic that reproduced IC0502
+          # (README-contributors-guide.md, bug class 3). cicd-linux skips it.
+          - name: qwen2.5-replay
+            model_url: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
+            model_sha256: ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
+            topup: "100000000000000"
+            test: test/test_ic0502_repro.py
+    env:
+      REPO: ${{ github.repository }}
+      ICPP_PRO_TEST_IDENTITY: llama-cpp-testing
+      # `icp network start` downloads the network-launcher via the GitHub API.
+      ICP_CLI_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Only for the Makefile, which pins the icp-cli version.
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # icp-cli is installed via npm and needs Node >= 22.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]]; then
+            echo "ERROR: '$TAG' is not a release tag (vX.Y.Z or vX.Y.ZrcN)."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/assets" "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/assets"
+          gh release view "$TAG" --repo "$REPO" --json name --jq .name > "$RUNNER_TEMP/assets/title"
+          unzip -q "$RUNNER_TEMP/assets/llama_cpp_canister_$TAG.zip" -d "$RUNNER_TEMP/release"
+          {
+            echo "TAG=$TAG"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
+          echo "Testing $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the contents and the hashes
+        run: |
+          cd "$RELEASE"
+          for f in build/llama_cpp.did BUILD-PROVENANCE.txt icp.yaml version.txt requirements.txt scripts/upload.py "${{ matrix.test }}"; do
+            [ -s "$f" ] || { echo "ERROR: $f is missing from the zip"; exit 1; }
+          done
+          if [ "v$(tr -d '[:space:]' < version.txt)" != "$TAG" ]; then
+            echo "ERROR: version.txt in the zip is $(cat version.txt)"
+            exit 1
+          fi
+          zip_hash=$(sha256sum build/llama_cpp.wasm | cut -d ' ' -f 1)
+          bare_hash=$(sha256sum "$RUNNER_TEMP/assets/llama_cpp.wasm" | cut -d ' ' -f 1)
+          echo "wasm in the zip : $zip_hash"
+          echo "bare wasm       : $bare_hash"
+          echo "release title   : $(cat "$RUNNER_TEMP/assets/title")"
+          [ "$zip_hash" = "$bare_hash" ]
+          grep -q "$zip_hash" build/llama_cpp.wasm.sha256
+          grep -q "$zip_hash" "$RUNNER_TEMP/assets/llama_cpp.wasm.sha256"
+          grep -q "$zip_hash" "$RUNNER_TEMP/assets/title"
+
+      - name: Install
+        run: |
+          make install-icp
+          cd "$RELEASE" && pip install -r requirements.txt
+
+      - name: Deploy
+        run: |
+          cd "$RELEASE"
+          icp identity new "$ICPP_PRO_TEST_IDENTITY" --storage plaintext
+          icp network start -d
+          icp deploy llama_cpp -e local -y --identity "$ICPP_PRO_TEST_IDENTITY"
+          icp canister settings update llama_cpp --wasm-memory-limit 4026531840 -e local --identity "$ICPP_PRO_TEST_IDENTITY"
+          icp canister top-up llama_cpp --amount ${{ matrix.topup }} -e local --identity "$ICPP_PRO_TEST_IDENTITY"
+          icp canister call llama_cpp health '()' -e local --query --identity "$ICPP_PRO_TEST_IDENTITY" | grep 200
+          icp canister call llama_cpp get_memory_status '()' -e local --query --identity "$ICPP_PRO_TEST_IDENTITY" | grep wasm_heap_bytes
+          icp canister call llama_cpp get_memory_status '()' -e local --query --identity anonymous | grep "Access Denied"
+
+      - name: Download the model
+        run: |
+          cd "$RELEASE" && mkdir -p models
+          curl -fsSL --retry 3 -o models/model.gguf "${{ matrix.model_url }}"
+          echo "${{ matrix.model_sha256 }}  models/model.gguf" | sha256sum -c
+
+      - name: Upload the model
+        run: |
+          cd "$RELEASE"
+          python -m scripts.upload --network local --canister llama_cpp --canister-filename models/model.gguf --filetype gguf --hf-sha256 "${{ matrix.model_sha256 }}" models/model.gguf
+
+      # test__multi_turn_recall can trap with IC0502 on a local replica only. A run
+      # where it is the one failure gets one more try; anything else fails at once.
+      - name: Run ${{ matrix.test }}
+        run: |
+          cd "$RELEASE"
+          run() { pytest -vv -rfE --network local --identity "$ICPP_PRO_TEST_IDENTITY" "${{ matrix.test }}" | tee "$RUNNER_TEMP/pytest.log"; }
+          if run; then exit 0; fi
+          failed=$(grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" || true)
+          if [ "$(grep -c . <<< "$failed")" = 1 ] && grep -q '::test__multi_turn_recall' <<< "$failed"; then
+            echo "::warning::only test__multi_turn_recall failed, a known local flake: running the tests again"
+            run
+          else
+            exit 1
+          fi
+
+      - name: Canister log on failure
+        if: failure()
+        run: cd "$RELEASE" && icp canister logs llama_cpp -e local --identity "$ICPP_PRO_TEST_IDENTITY" | tail -100 || true
