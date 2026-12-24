@@ -62,9 +62,9 @@ named `release/v*`.
 - First line of every endpoint: `IC_API ic_api(CanisterQuery{std::string(__func__)}, false);`
   (or `CanisterUpdate`). Gate sensitive endpoints with the `has_admin_*` helpers
   and `send_access_denied_api_error`.
-- Timer callbacks run inside `canister_global_timer`'s `IC_API` frame and MUST
-  NOT construct their own `IC_API` — call raw `ic0.h` imports for system calls,
-  and `IC_API::time()` (static) for time.
+- Timer callbacks run inside icpp-pro's own `IC_API` frame, in a call of the
+  canister to itself. They MUST NOT construct their own `IC_API` — call raw
+  `ic0.h` imports for system calls, and `IC_API::time()` (static) for time.
 - Add types + service methods to `src/llama_cpp.did`. Reuse existing result
   types (`ApiError`, `StatusCodeRecordResult`) where they fit.
 - `icpp.toml` auto-globs `src/*.cpp` and `native/*.cpp` — no build-config edit
@@ -159,7 +159,7 @@ pytest -vv --network local --identity "$ICPP_PRO_TEST_IDENTITY" test/test_<featu
 ```bash
 make all-static   # cpp-format + python format/lint/type
 make test-llm-native   # native MockIC
-make test-llm-wasm     # qa_deploy_and_pytest (deploys tiny model, runs pytest suites)
+make test-llm-wasm     # qa_deploy_and_pytest: the suites of every model, needs all their files (QA_GROUP=main, qwen3 or ic0502-replay: one group)
 # or all three at once:
 make all-tests
 ```
@@ -218,8 +218,7 @@ When the change touches `CLAUDE.md`, skills or other instruction files, also run
 
 `cicd-linux` (static checks, and the wasm QA against the Docker-built wasm) and `cicd-mac`
 (the native exact-token tests) start on a push that changes the paths they list; each takes
-45 to 55 minutes. When the pull request changes code, tests, or a build or deploy file
-(`wasi-shims/`, `icp.yaml` and `version_clang.txt` too, which the workflows do not list), both
+35 to 55 minutes. When the pull request changes code, tests, or a build or deploy file, both
 must be green on its head, or on an earlier commit since which only docs or skills changed
 (`git diff --stat <sha> HEAD`). When the paths kept one from starting, start it on the branch:
 `gh workflow run <cicd-linux.yml or cicd-mac.yml> --repo onicai/llama_cpp_canister --ref <branch>`.

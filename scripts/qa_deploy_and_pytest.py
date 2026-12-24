@@ -89,15 +89,28 @@ def skip_build_wasm() -> bool:
     return os.environ.get(SKIP_BUILD_WASM_ENV_VAR, "").strip() not in ("", "0")
 
 
-def running_in_ci() -> bool:
-    """True under GitHub Actions. Used to skip `local_only` model iterations
-    (the large fleet-faithful models that time out the hosted runner)."""
-    return os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true"
+# Set QA_GROUP=<group> to run only the model iterations of that group; unset runs
+# them all. cicd-linux runs each group in a job of its own, in parallel.
+QA_GROUP_ENV_VAR = "QA_GROUP"
+QA_GROUPS = ("main", "qwen3", "ic0502-replay")
+
+
+def get_qa_group() -> str:
+    """Returns the group to run, or "" for all of them; exits on an unknown one."""
+    group = os.environ.get(QA_GROUP_ENV_VAR, "").strip()
+    if group and group not in QA_GROUPS:
+        typer.echo(
+            f"\nERROR: ${QA_GROUP_ENV_VAR} is '{group}'; it must be one of "
+            f"{', '.join(QA_GROUPS)}, or unset for all of them.\n"
+        )
+        sys.exit(1)
+    return group
 
 
 def main() -> int:
     """Start local network; Deploy canister; Upload LLM model; Pytest"""
     identity = get_identity()
+    qa_group = get_qa_group()
     identity_arg = f" --identity {identity} "
     try:
         typer.echo(f"--\nDeploying & testing as identity: {identity}")
@@ -134,9 +147,10 @@ def main() -> int:
 
         # Each entry deploys a fresh canister, uploads its model, and runs its own
         # test_paths. `env` is applied to every pytest run in that iteration (used
-        # to point test_small_maxtokens at the right model / KV type). The
-        # small-max_tokens prompt-cache regression is run on BOTH the tiny model
-        # and gemma-3-270M so both the f16 and q8_0 KV paths are covered.
+        # to point test_small_maxtokens at the right model / KV type). `group` is
+        # one of QA_GROUPS, "main" when absent. The small-max_tokens prompt-cache
+        # regression is run on BOTH the tiny model and gemma-3-270M so both the f16
+        # and q8_0 KV paths are covered.
         tests: List[Dict[str, Any]] = [
             {
                 "filename": "models/stories260Ktok512.gguf",
@@ -149,12 +163,14 @@ def main() -> int:
                     # UTF-8 chunk-boundary regression: a Devanagari prompt split
                     # at a byte-token boundary must still decode as Candid text.
                     # Cheap enough to run here; the Qwen3 Hindi counterpart
-                    # (test_qwen3_hindi.py) is local-only, like the rest of Qwen.
+                    # (test_qwen3_hindi.py) is run by hand.
                     "test/test_tiny_stories_utf8.py",
                     # after a model is loaded; exact token-accounting reconciliation.
                     "test/test_token_counts.py",
                     # small-max_tokens multi-call ingestion regression (f16 KV).
                     "test/test_small_maxtokens.py",
+                    # the recurring timers, as the replica fires them
+                    "test/test_cache_cleanup.py",
                     # Guards the two bug classes a llama.cpp upgrade re-introduces
                     # (lost ICPP-PATCHes in main_.cpp). MUST stay last: it
                     # reloads the model with a deliberately small --batch-size.
@@ -184,21 +200,6 @@ def main() -> int:
                 },
                 "test_paths": ["test/test_small_maxtokens.py"],
             },
-            # funnAI prd regression (IC0502 heap-out-of-bounds, README-0003-...-
-            # IC0502.md). The fleet's own model (Qwen2.5-0.5B q8_0, loaded exactly
-            # as prd does: no ctx flags -> full 32768) replayed through the real
-            # Judge/ShareService/Challenger controller sequence with the real prd
-            # prompts. This is the ONLY test that reproduced the threadpool
-            # use-after-free: it needs the fleet model + realistic allocation
-            # churn + many reuse cycles, which the tiny/gemma iterations above do
-            # not provide, so they never caught it. MUST be re-run before shipping
-            # any llama.cpp upgrade (see README-contributors-guide.md).
-            #
-            # local_only: the full-ctx Qwen replay is too slow for the hosted
-            # GitHub runner (the Qwen models time out there). It runs on
-            # `make test-llm-wasm` locally. IC0502_REPRO_CYCLES sets the soak
-            # length (default 5, enough to catch this exact bug -- it trapped in
-            # cycle 0; raise to >=50 for a pre-release soak).
             # Decision models (System One, run_decision), see
             # docs/README-decision-models.md. DECISION_MODEL selects the per-model
             # budget and reference answers in test/test_decision.py.
@@ -242,32 +243,46 @@ def main() -> int:
                 "env": {},
                 "test_paths": ["test/test_classify.py"],
             },
+            # funnAI prd regression (IC0502 heap-out-of-bounds, README-0003-...-
+            # IC0502.md). The fleet's own model (Qwen2.5-0.5B q8_0, loaded exactly
+            # as prd does: no ctx flags -> full 32768) replayed through the real
+            # Judge/ShareService/Challenger controller sequence with the real prd
+            # prompts. This is the ONLY test that reproduced the threadpool
+            # use-after-free: it needs the fleet model + realistic allocation
+            # churn + many reuse cycles, which the tiny/gemma iterations above do
+            # not provide, so they never caught it. MUST be re-run before shipping
+            # any llama.cpp upgrade (see README-contributors-guide.md).
+            #
+            # IC0502_REPRO_CYCLES sets the soak length (default 5, enough to catch
+            # this exact bug -- it trapped in cycle 0; raise to >=50 for a
+            # pre-release soak).
             {
                 "filename": "models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q8_0.gguf",  # pylint: disable=line-too-long
                 "canister_filename": "models/model.gguf",
                 "wasm_memory_limit": 4026531840,  # 3.75 GiB
                 "topup": 90000000000000,  # 675 MB upload + 32768-ctx load
-                "local_only": True,
+                "group": "ic0502-replay",
                 "env": {},
                 "test_paths": ["test/test_ic0502_repro.py"],
             },
-            # The Qwen models time out in the Github action; run them locally by
-            # uncommenting (schema: filename, canister_filename, wasm_memory_limit,
-            # env, test_paths). Qwen3-0.6B multi-turn is exercised by test_qwen3.py.
-            # {
-            #     "filename": "models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf",
-            #     "canister_filename": "models/model.gguf",
-            #     "wasm_memory_limit": 4026531840,
-            #     "env": {},
-            #     "test_paths": ["test/test_qwen3.py"],
-            # },
+            # The default model.
+            {
+                "filename": "models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf",
+                "canister_filename": "models/model.gguf",
+                "wasm_memory_limit": 4026531840,  # 3.75 GiB
+                "topup": 100000000000000,  # 639 MB upload
+                "group": "qwen3",
+                "env": {},
+                "test_paths": ["test/test_qwen3.py"],
+            },
         ]
+        if qa_group:
+            tests = [test for test in tests if test.get("group", "main") == qa_group]
 
         missing = [
             test["filename"]
             for test in tests
-            if not (test.get("local_only") and running_in_ci())
-            and not (ROOT_PATH / test["filename"]).is_file()
+            if not (ROOT_PATH / test["filename"]).is_file()
         ]
         if missing:
             typer.echo("\nERROR: missing model files:\n  " + "\n  ".join(missing))
@@ -278,10 +293,6 @@ def main() -> int:
             canister_filename = test["canister_filename"]
             test_paths = test["test_paths"]
             env_prefix = "".join(f"{k}={v} " for k, v in test.get("env", {}).items())
-
-            if test.get("local_only") and running_in_ci():
-                typer.echo(f"--\nSkipping {filename} (local_only, and running in CI)")
-                continue
 
             typer.echo("--\nStop the local network")
             icp_network_stop()

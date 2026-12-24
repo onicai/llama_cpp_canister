@@ -328,18 +328,18 @@ that guard's teardown, and any fork-side setter that pauses/touches the *old* po
 replacement must be made safe under `__wasi__` (see the `ggml_backend_cpu_set_threadpool`
 ICPP-PATCH).
 
-**MANDATORY regression gate — CI does NOT cover this.** The tiny/gemma QA iterations never
+**MANDATORY regression gate — CI runs only a short one.** The tiny/gemma QA iterations never
 reproduced this bug: it needs the fleet's own model plus realistic allocation churn plus many
 reuse cycles to make a freed pool land at a fresh address. `test/test_ic0502_repro.py` does
 exactly that — it replays the real funnAI Judge/ShareService/Challenger controller sequence,
 with the actual prd prompts, against Qwen2.5-0.5B (the fleet model) loaded as prd loads it.
-It is wired into the QA driver as a `local_only` iteration, so **it runs on
-`make test-llm-wasm` but is skipped on the hosted GitHub runner** (the full-ctx Qwen replay
-times out there). Before shipping any llama.cpp upgrade, run it locally with a real soak:
+It is the group `ic0502-replay` of the QA driver: `make test-llm-wasm` runs it, and so does
+`cicd-linux`, in a job of its own, with 5 conversations. Before shipping any llama.cpp upgrade,
+run it with a real soak:
 
 ```bash
-# via the QA driver (uploads Qwen2.5-0.5B, deploys, runs the replay):
-make test-llm-wasm
+# via the QA driver (builds the wasm, deploys, uploads Qwen2.5-0.5B, runs the replay):
+QA_GROUP=ic0502-replay IC0502_REPRO_CYCLES=50 make test-llm-wasm
 # or directly, with a longer soak, against an already-deployed canister:
 IC0502_REPRO_CYCLES=50 pytest -vv --network local --identity llama-cpp-testing test/test_ic0502_repro.py
 ```

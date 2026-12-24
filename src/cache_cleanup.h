@@ -37,8 +37,9 @@ void get_cache_cleanup_stats()
 // --- Internal helper ------------------------------------------------------
 // Pure data + filesystem work. Safe to call from any context: an entry-point
 // handler that already has its own IC_API on the stack, OR the timer
-// callback (which runs inside canister_global_timer's CanisterGlobalTimer
-// IC_API frame). This function does NOT construct an IC_API instance.
+// callback (which icpp-pro runs inside a CanisterGlobalTimer IC_API frame, in
+// a call of the canister to itself). This function does NOT construct an
+// IC_API instance.
 void run_cache_cleanup_body();
 
 // (Re-)arms the recurring timer with the current period, cancelling an armed

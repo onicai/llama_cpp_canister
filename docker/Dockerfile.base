@@ -68,7 +68,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #   wasi-sdk-25.0                                  icpp/version_wasi_sdk.py
 #   rust 1.93.0                                    icpp/version_rust.py
 #   wasi2ic          c0f5063e734f8365f1946baf2845d8322cc9bfec
-#   ic-wasi-polyfill b3ef005140e7eebf7d0b5471ccc3a6d4cbec4ee5
+#   ic-wasi-polyfill 0af85e782da593f9f239b2f925aa19934516ce2d
 ARG ICPP_VERSION
 ARG ICPP_BINARYEN_VERSION
 RUN pip install --no-cache-dir \

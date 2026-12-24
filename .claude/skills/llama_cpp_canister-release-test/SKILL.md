@@ -28,7 +28,7 @@ before that tag: every candidate on a new llama.cpp, and its final release.
 
 Without a tag it tests the latest release, which is never a prerelease: name a release candidate
 by its tag. The command prints the URL of the run (`gh` 2.87.0 or later). Wait for that run in the
-background, for up to 4 hours:
+background, for up to 100 minutes (its jobs stop after 90):
 
 ```bash
 gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>

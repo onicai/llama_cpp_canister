@@ -224,12 +224,10 @@ cpp_paths = [
     "src/llama_cpp_onicai_fork/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp",
 ]
 cpp_include_dirs = []
-# -O2: icpp-pro builds native code without optimization, which makes ggml's
-# kernels so slow that the native tests took hours in CI.
-cpp_compile_flags = ["-O2", "-DNDEBUG", "-DGGML_USE_CPU", "-DLLAMA_CPP_CANISTER"]
+cpp_compile_flags = ["-DNDEBUG", "-DGGML_USE_CPU", "-DLLAMA_CPP_CANISTER"]
 cpp_link_flags = []
 c_paths = [
     "src/llama_cpp_onicai_fork/ggml/src/ggml-cpu/arch/x86/quants.c",
 ]
 c_include_dirs = []
-c_compile_flags = ["-O2", "-DNDEBUG", "-DGGML_USE_CPU", "-DLLAMA_CPP_CANISTER"]
+c_compile_flags = ["-DNDEBUG", "-DGGML_USE_CPU", "-DLLAMA_CPP_CANISTER"]
