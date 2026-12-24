@@ -184,7 +184,9 @@ A resumed release runs step 1's account check, and continues here on the release
    gh pr edit <release PR#> --repo onicai/llama_cpp_canister --body-file docs/release-notes/v<NEW_VERSION>.md
    ```
 5. Post what each review found and what was done about it as a comment on the release PR
-   (`gh pr comment <release PR#> --body-file <file>`).
+   (`gh pr comment <release PR#> --body-file <file>`). Leave out a vulnerability in a released
+   version: follow "Security vulnerabilities" in `README-Release-Guide.md`, and ask the user
+   before you request a CVE or publish an advisory.
 6. Do not merge it yourself unless the user says so. Squash-merge with the bare tag as the
    subject, so `scripts/make-release-desc.sh` leaves it out of the next changelog. When the
    user merges in the GitHub UI instead, tell them to replace the default subject
