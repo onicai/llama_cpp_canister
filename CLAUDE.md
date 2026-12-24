@@ -262,6 +262,9 @@ you add a fork commit.
 
 ## Workflow for Adding Security Fixes
 
+For a flaw in a released version, first read "Security vulnerabilities" in
+`README-Release-Guide.md`: the flaw and its fix stay private until the release.
+
 1. **Add constants** to `src/utils.h` if needed
 2. **Implement validation** in the relevant `.cpp` file
 3. **Add unit test** to appropriate `native/test_*.cpp`

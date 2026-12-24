@@ -39,7 +39,8 @@ Commit both, and open two pull requests from the branch:
 
 Fix their findings before merging; a code fix goes through its own pull request into `main`,
 the release branch is then rebased on it, and what the rebase brought in is scanned too. The
-release pull request lists what each review found and what was done about it.
+release pull request lists what each review found and what was done about it. A vulnerability
+in a released version goes through [Security vulnerabilities](#security-vulnerabilities) instead.
 
 Squash-merge with the commit subject exactly `v<version>`, without the `(#NN)` suffix:
 `scripts/make-release-desc.sh` leaves bare version commits out of the next changelog. Then close
@@ -139,7 +140,8 @@ project, the first public push of a fix, and each publication of an advisory.
    usually answers within 72 hours. Do not hold the fix or its release for the
    answer. For a flaw in another project, such as icpp-pro or icpp-candid,
    report it there in private; that project requests the CVE, and our advisory
-   gives its number. For a flaw in llama.cpp itself, read its
+   gives its number. Agree with it when our fix may go public; the maintainer
+   decides if it does not answer. For a flaw in llama.cpp itself, read its
    [SECURITY.md](https://github.com/ggml-org/llama.cpp/blob/master/SECURITY.md)
    first: in December 2026 its private reporting was off and it took fixes only
    as public pull requests. Then have our fixed release ready before the fix

@@ -221,7 +221,8 @@ git log --oneline <scanned base>..HEAD               # must list only the v<NEW_
 `<scanned base>` is the latest one recorded on the release PR. When anything else is listed, it
 merged after the scan: run `/claude-security` "Scan changes" at high effort on
 `<scanned base>..HEAD`, record `HEAD` as the new scanned base on the release PR, and fix the
-findings like the other reviews', after asking the user. Each fix goes into `main` through its
+findings like the other reviews', after asking the user (a vulnerability in a released version
+as in step 6, item 4). Each fix goes into `main` through its
 own PR; the release branch is gone by now, so a fix that changes what an app must know also
 updates `docs/release-notes/v<NEW_VERSION>.md` in that PR. Then pull again, take the new head
 as `S`, and scan it the same way.
