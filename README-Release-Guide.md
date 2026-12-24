@@ -169,9 +169,12 @@ project, the first public push of a fix, and each publication of an advisory.
    the reviews and scans that can run on a local branch. The public repositories
    include `llama_cpp_onicai_fork`: push a fix there, with a neutral commit
    message, only when the pull request that pins it in `version_fork.env`
-   follows right away. Put `@coderabbitai ignore` in the pull request's
-   description when you open it, so that CodeRabbit does not describe the flaw;
-   it merges on the other reviews.
+   follows right away. Before the push, the maintainer switches CodeRabbit off
+   for each repository that you push to, in the repository access of its GitHub
+   App, so that it does not describe the flaw. Do not use `@coderabbitai ignore`
+   instead: anyone who watches the repository would see which pull request fixes
+   a flaw. The pull request merges on the other reviews, and does not say that
+   CodeRabbit was off or did not review it.
 4. **Release it.** Follow the steps above. The release notes ask every user to
    upgrade, without saying how the flaw works.
 5. **Upgrade our own deployments** to the new release.
@@ -180,4 +183,4 @@ project, the first public push of a fix, and each publication of an advisory.
    answer, until the maintainer decides. Set the fixed version first, else users
    are told of the flaw with nothing to upgrade to. Tell users to upgrade their
    canister. Then add the advisory's link and its CVE to the description of the
-   GitHub release.
+   GitHub release. Switch CodeRabbit on again.
