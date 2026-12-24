@@ -218,9 +218,11 @@ When the change touches `CLAUDE.md`, skills or other instruction files, also run
 
 `cicd-linux` (static checks, and the wasm QA against the Docker-built wasm) and `cicd-mac`
 (the native exact-token tests) start on a push that changes the paths they list; each takes
-45 to 55 minutes. Both must be green on the last commit that changes code or tests. When the paths kept one from
-starting on that commit, start it on the branch:
+45 to 55 minutes. When the pull request changes a path that either workflow lists, both must
+be green on its head, or on an earlier commit since which no listed path changed
+(`git diff --stat <sha> HEAD`). When the paths kept one from starting, start it on the branch:
 `gh workflow run <cicd-linux.yml or cicd-mac.yml> --repo onicai/llama_cpp_canister --ref <branch>`.
+That run tests the branch's tip: wait for it by the URL the command prints.
 Wait for them in the background, one wait per run:
 
 ```bash
