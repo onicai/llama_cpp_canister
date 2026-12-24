@@ -163,7 +163,9 @@ A resumed release runs step 1's account check, and continues here on the release
    (`git merge-base origin/main origin/release/v<NEW_VERSION>`) before you start, then run
    `/claude-security` "Scan changes" at high effort on the review PR. Record the noted sha as
    `scanned base: <sha>` in a comment on the release PR.
-4. Fix the findings of both like the other reviews'. A code fix goes through its own PR into
+4. A vulnerability in a released version is handled as "Security vulnerabilities" in
+   `README-Release-Guide.md` says: read it before you push or post anything about the flaw, the
+   fix included. Fix the other findings of both like the other reviews'. A code fix goes through its own PR into
    `main`; it leaves the release notes alone, which live on the release branch. Then rebase the
    release branch on it, and update the notes there when the fix changes what an app must know:
 
@@ -184,7 +186,8 @@ A resumed release runs step 1's account check, and continues here on the release
    gh pr edit <release PR#> --repo onicai/llama_cpp_canister --body-file docs/release-notes/v<NEW_VERSION>.md
    ```
 5. Post what each review found and what was done about it as a comment on the release PR
-   (`gh pr comment <release PR#> --body-file <file>`).
+   (`gh pr comment <release PR#> --body-file <file>`). Leave out a vulnerability in a released
+   version (item 4).
 6. Do not merge it yourself unless the user says so. Squash-merge with the bare tag as the
    subject, so `scripts/make-release-desc.sh` leaves it out of the next changelog. When the
    user merges in the GitHub UI instead, tell them to replace the default subject
@@ -218,7 +221,8 @@ git log --oneline <scanned base>..HEAD               # must list only the v<NEW_
 `<scanned base>` is the latest one recorded on the release PR. When anything else is listed, it
 merged after the scan: run `/claude-security` "Scan changes" at high effort on
 `<scanned base>..HEAD`, record `HEAD` as the new scanned base on the release PR, and fix the
-findings like the other reviews', after asking the user. Each fix goes into `main` through its
+findings like the other reviews', after asking the user (a vulnerability in a released version
+as in step 6, item 4). Each fix goes into `main` through its
 own PR; the release branch is gone by now, so a fix that changes what an app must know also
 updates `docs/release-notes/v<NEW_VERSION>.md` in that PR. Then pull again, take the new head
 as `S`, and scan it the same way.
