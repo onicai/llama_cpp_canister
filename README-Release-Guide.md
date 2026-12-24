@@ -154,12 +154,14 @@ project, the first public push of a fix, and each publication of an advisory.
    the fix still needs a public pull request, in neutral words. A regression
    test shows how to attack, so push nothing to a public repository, no branch,
    CI run or pull request, until the reviews are clean and the release can
-   follow right after the merge. That includes the public repository
-   `llama_cpp_onicai_fork`: push a fix there, with a neutral commit message,
-   only when the pull request that pins it in `version_fork.env` follows right
-   away. Put `@coderabbitai ignore` in the pull request's description when you
-   open it, so that CodeRabbit does not describe the flaw; it merges on the
-   other reviews.
+   follow right after the merge. Make the fix the last change of its release:
+   before you push it, merge everything else that the release ships, and finish
+   the reviews and scans that can run on a local branch. The public repositories
+   include `llama_cpp_onicai_fork`: push a fix there, with a neutral commit
+   message, only when the pull request that pins it in `version_fork.env`
+   follows right away. Put `@coderabbitai ignore` in the pull request's
+   description when you open it, so that CodeRabbit does not describe the flaw;
+   it merges on the other reviews.
 4. **Release it.** Follow the steps above. The release notes ask every user to
    upgrade, without saying how the flaw works.
 5. **Upgrade our own deployments** to the new release.
