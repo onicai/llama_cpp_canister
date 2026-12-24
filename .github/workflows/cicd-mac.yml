@@ -126,6 +126,8 @@ jobs:
           make install-jp-mac
 
       # After `make install-python`, so that these replace the pinned release.
+      # --force-reinstall: a dev version often has the number of the last release,
+      # and pip would then keep the installed one.
       - name: install the caller's icpp-pro and icpp-candid
         if: inputs.icpp-pro-ref
         shell: bash -el {0}
@@ -133,8 +135,10 @@ jobs:
           ICPP_PRO_REF: ${{ inputs.icpp-pro-ref }}
           ICPP_CANDID_REF: ${{ inputs.icpp-candid-ref }}
         run: |
-          python -m pip install "icpp-candid @ git+https://github.com/icppWorld/icpp-candid@$ICPP_CANDID_REF"
-          python -m pip install --no-deps "icpp-pro @ git+https://github.com/icppWorld/icpp-pro@$ICPP_PRO_REF"
+          python -m pip install --force-reinstall --no-deps "icpp-candid @ git+https://github.com/icppWorld/icpp-candid@$ICPP_CANDID_REF"
+          python -m pip install --force-reinstall --no-deps "icpp-pro @ git+https://github.com/icppWorld/icpp-pro@$ICPP_PRO_REF"
+          python -m pip freeze | grep '^icpp-candid @ git+'
+          python -m pip freeze | grep '^icpp-pro @ git+'
 
       - name: versions
         shell: bash -l {0}
