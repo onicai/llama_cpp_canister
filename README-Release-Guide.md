@@ -140,10 +140,11 @@ project, the first public push of a fix, and each publication of an advisory.
    usually answers within 72 hours. Do not hold the fix or its release for the
    answer. For a flaw in another project, such as icpp-pro or icpp-candid,
    report it there in private; that project requests the CVE, and our advisory
-   gives its number. Agree with it when our fix may go public; the maintainer
-   decides if it does not answer. When it has no private channel, do not open a
-   public issue: the maintainer contacts its owner directly, and decides who
-   requests the CVE. For a flaw in llama.cpp itself, read its
+   gives its number. Agree with it when our fix may go public; when it does not
+   answer, the maintainer decides that, and who requests the CVE. When it has no
+   private channel, do not open a public issue: the maintainer contacts its
+   owner directly, and decides the same. For a flaw in llama.cpp itself, read
+   its
    [SECURITY.md](https://github.com/ggml-org/llama.cpp/blob/master/SECURITY.md)
    first: in December 2026 its private reporting was off and it took fixes only
    as public pull requests. Then have our fixed release ready before the fix
