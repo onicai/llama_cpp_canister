@@ -163,7 +163,8 @@ project, the first public push of a fix, and each publication of an advisory.
    upgrade, without saying how the flaw works.
 5. **Upgrade our own deployments** to the new release.
 6. **Publish the advisory** once they are upgraded. For another project's flaw,
-   wait also until that project has published it or agrees. Set the fixed
-   version first, else users are told of the flaw with nothing to upgrade to.
-   Tell users to upgrade their canister. Then add the advisory's link and its
-   CVE to the description of the GitHub release.
+   wait also until that project has published it or agrees, or, when it does not
+   answer, until the maintainer decides. Set the fixed version first, else users
+   are told of the flaw with nothing to upgrade to. Tell users to upgrade their
+   canister. Then add the advisory's link and its CVE to the description of the
+   GitHub release.
