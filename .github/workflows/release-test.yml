@@ -78,6 +78,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
+          if [[ ! "$IC0502_REPRO_CYCLES" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: replay_cycles must be 1 or more, got '$IC0502_REPRO_CYCLES'."
+            exit 1
+          fi
           if [ -z "$TAG" ]; then
             TAG=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
           fi

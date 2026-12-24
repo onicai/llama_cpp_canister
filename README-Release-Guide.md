@@ -107,6 +107,8 @@ After the workflow completes:
    ```bash
    gh workflow run release-test.yml --repo onicai/llama_cpp_canister -f tag=v<version>
    ```
+   Add `-f replay_cycles=50` for the first release on a new llama.cpp (`LLAMA_CPP_COMMIT` in
+   `version_fork.env` differs from the one at the previous release tag).
 5. Optionally deploy and run smoke tests on your own machine. Since icpp-pro 6.0.0 pytest must be
    told which icp identity to run as, and it has to be the identity that
    deployed the canister (most endpoints are controller-only):

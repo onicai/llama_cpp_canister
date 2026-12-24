@@ -61,10 +61,12 @@ both commits are on a pushed branch, else GitHub can delete them and no release 
 be rebuilt:
 
 ```bash
-git -C src/llama_cpp_onicai_fork fetch origin
-git -C src/llama_cpp_onicai_fork branch -r --contains <FORK_COMMIT of the previous release tag>
-git -C src/llama_cpp_onicai_fork branch -r --contains <FORK_COMMIT of main>
+git -C src/llama_cpp_onicai_fork fetch --prune origin
+git -C src/llama_cpp_onicai_fork branch -r --list 'origin/*' --contains <FORK_COMMIT of the previous release tag>
+git -C src/llama_cpp_onicai_fork branch -r --list 'origin/*' --contains <FORK_COMMIT of main>
 ```
+
+Empty output means that the commit is on no pushed branch.
 
 The first release with the new llama.cpp is a candidate (`rc`), made with the
 `llama_cpp_canister-release` skill. Say so in your report.

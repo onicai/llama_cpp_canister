@@ -22,6 +22,9 @@ on Qwen2.5-0.5B.
 gh workflow run release-test.yml --repo onicai/llama_cpp_canister -f tag=<TAG>
 ```
 
+Add `-f replay_cycles=50` for the first release on a new llama.cpp: `LLAMA_CPP_COMMIT` in
+`version_fork.env` differs from the one at the previous release tag.
+
 Without a tag it tests the latest release, which is never a prerelease: name a release candidate
 by its tag. The command prints the URL of the run (`gh` 2.87.0 or later). Wait for that run in the
 background, for up to 4 hours:
@@ -33,8 +36,6 @@ gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run i
 Use the maintainer's own wait tool instead when their instructions describe one. A non-zero exit is not yet a red run: the watch also ends on a
 failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
 and start the wait again unless the status is `completed`.
-
-For the first release on a new llama.cpp, add `-f replay_cycles=50`.
 
 Report the tag, the result of both jobs, whether a job warned that it re-ran the known
 `test__multi_turn_recall` flake, and the link to the run. On a failure, read the log
