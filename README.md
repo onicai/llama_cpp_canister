@@ -791,7 +791,8 @@ You can run a smoketest on the deployed LLM:
 
   It needs the model files of all the suites, and lists the missing ones before the
   first test. The download steps of `.github/workflows/cicd-linux.yml` have their URLs;
-  for Qwen2.5, which only runs locally, see [README-qwen2.5.md](docs/README-qwen2.5.md).
+  [README-qwen2.5.md](docs/README-qwen2.5.md) has more on Qwen2.5. To run the suites of
+  one group only, set `QA_GROUP` to `main`, `qwen3` or `ic0502-replay`.
 
 # Prompt Caching
 
@@ -1123,6 +1124,8 @@ start the timer, the canister handles prompt-cache hygiene on its own.
 `cache_cleanup_start_timer`. The config and whether the timer runs are saved
 on every change, and `canister_post_upgrade` re-arms a running timer, so you
 start it once. (Before v0.22.0 it had to be started after every upgrade.)
+An upgrade is refused while a cleanup pass of the timer runs, unless the canister
+is stopped first; `icp deploy` stops it.
 
 All endpoints below require **admin role**:
 - `cache_cleanup_start_timer`, `cache_cleanup_stop_timer`,

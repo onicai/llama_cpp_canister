@@ -41,8 +41,7 @@ Go through the guide's gates in order, and do not skip to a deploy. In addition:
 - `cicd-mac` and `cicd-linux` are green on the pull request.
 - The replay of `test/test_ic0502_repro.py` passes on Qwen2.5-0.5B with a soak of
   `IC0502_REPRO_CYCLES=50` or more: a dangling pointer can take tens of cycles to trap.
-  `cicd-linux` skips the replay, and `make test-llm-wasm` runs only 5 cycles unless you set the
-  variable.
+  `cicd-linux` runs only 5 cycles, and so does `make test-llm-wasm` unless you set the variable.
 - The decision references are regenerated from the new fork commit, as the guide says. A changed
   exact-token baseline is explained, not just replaced.
 - The test completeness review of the guide has no open NONE.

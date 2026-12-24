@@ -14,13 +14,14 @@ on:
         description: "Conversations in the IC0502 replay. 50 or more for the releases on a new llama.cpp, see README-Release-Guide.md"
         required: false
         default: "5"
-  # A change to this workflow tests itself, on the latest release.
+  # A change to this workflow or its retry script tests itself, on the latest release.
   push:
     branches-ignore:
       - "release/v[0-9]*"
       - "release-base/v[0-9]*"
     paths:
       - ".github/workflows/release-test.yml"
+      - "scripts/retry_ic0502_flake.sh"
 
 permissions:
   contents: read
@@ -33,7 +34,9 @@ jobs:
   release-test:
     name: ${{ matrix.name }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 240
+    # Measured: 8 minutes for qwen3, 6 for the replay at 5 cycles, of which about
+    # 50 seconds per cycle. So replay_cycles=50 takes about 45 minutes.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +48,7 @@ jobs:
             topup: "100000000000000"
             test: test/test_qwen3.py
           # The replay of the funnAI traffic that reproduced IC0502
-          # (README-contributors-guide.md, bug class 3). cicd-linux skips it.
+          # (README-contributors-guide.md, bug class 3).
           - name: qwen2.5-replay
             model_url: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
             model_sha256: ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
@@ -61,7 +64,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # Only for the Makefile, which pins the icp-cli version.
+      # Only for the Makefile, which pins the icp-cli version, and the retry script.
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -147,21 +150,10 @@ jobs:
           cd "$RELEASE"
           python -m scripts.upload --network local --canister llama_cpp --canister-filename models/model.gguf --filetype gguf --hf-sha256 "${{ matrix.model_sha256 }}" models/model.gguf
 
-      # test__multi_turn_recall can trap with IC0502 on a local replica only. A run
-      # where that trap is the one failure gets one more try; anything else, a wrong
-      # answer of that test included, fails at once.
       - name: Run ${{ matrix.test }}
         run: |
           cd "$RELEASE"
-          run() { pytest -vv -rfE --network local --identity "$ICPP_PRO_TEST_IDENTITY" "${{ matrix.test }}" | tee "$RUNNER_TEMP/pytest.log"; }
-          if run; then exit 0; fi
-          failed=$(grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" || true)
-          if [ "$(grep -c . <<< "$failed")" = 1 ] && grep -q '::test__multi_turn_recall' <<< "$failed" && grep -qE 'IC0502|heap out of bounds' "$RUNNER_TEMP/pytest.log"; then
-            echo "::warning::only test__multi_turn_recall failed, with IC0502, a known local flake: running the tests again"
-            run
-          else
-            exit 1
-          fi
+          bash "$GITHUB_WORKSPACE/scripts/retry_ic0502_flake.sh" pytest -vv -rfE --network local --identity "$ICPP_PRO_TEST_IDENTITY" "${{ matrix.test }}"
 
       # cancelled() covers a job that ran into its time limit.
       - name: Canister log on failure

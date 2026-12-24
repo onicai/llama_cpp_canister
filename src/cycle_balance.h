@@ -27,9 +27,9 @@ void get_cycle_balance()
 // --- Internal helper ------------------------------------------------------
 // Reads the live cycle balance via the raw ic0 import and caches it. Safe to
 // call from any context: an entry-point handler that already has its own
-// IC_API on the stack, OR the timer callback (which runs inside
-// canister_global_timer's CanisterGlobalTimer IC_API frame). This function
-// does NOT construct an IC_API instance.
+// IC_API on the stack, OR the timer callback (which icpp-pro runs inside a
+// CanisterGlobalTimer IC_API frame, in a call of the canister to itself). This
+// function does NOT construct an IC_API instance.
 void refresh_cycle_balance_body();
 
 // --- Test introspection (extern for native tests) ------------------------

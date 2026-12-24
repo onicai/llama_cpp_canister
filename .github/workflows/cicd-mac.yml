@@ -2,6 +2,22 @@ name: cicd-mac
 
 on:
   workflow_dispatch:
+  # icpp-pro's siblings-verify workflow calls this one, to run the native tests
+  # against an icpp-pro and icpp-candid that are not released yet. On every other
+  # trigger the inputs are empty, and the pins of requirements.txt apply.
+  workflow_call:
+    inputs:
+      icpp-pro-ref:
+        type: string
+        required: true
+      icpp-candid-ref:
+        type: string
+        required: true
+      llama-ref:
+        description: llama_cpp_canister ref to test
+        type: string
+        required: false
+        default: main
   push:
     # The release skill's branches: release/v* holds only main plus the version
     # bump, release-base/v* an old release. Neither needs CI of its own.
@@ -12,6 +28,8 @@ on:
       - "scripts/**"
       - "native/**"
       - "src/**"
+      # icpp.toml's wasm include dirs, wasi-shims/ first, are the native build's too.
+      - "wasi-shims/**"
       - "Makefile"
       # Compile flags and the source list: these decide the wasm bytes.
       - "icpp.toml"
@@ -29,8 +47,11 @@ on:
 # The guard matters: runs on main are NEVER cancelled, so merge-commit CI and
 # the evidence behind a release stay intact. release.yml has its own group per
 # tag, which never cancels a running release.
+#
+# When called, github.workflow and github.ref are the caller's, whose own group
+# decides what supersedes what: a group per run stays out of its way.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: cicd-mac-${{ inputs.icpp-pro-ref && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # The native MockIC tests, and ONLY those. They carry ~59 exact-hex token
@@ -70,6 +91,9 @@ jobs:
       - name: checkout llama_cpp_canister
         uses: actions/checkout@v4
         with:
+          # When called, the default repository and ref are the caller's.
+          repository: ${{ inputs.icpp-pro-ref && 'onicai/llama_cpp_canister' || github.repository }}
+          ref: ${{ inputs.llama-ref }}
           fetch-depth: 0
 
       # The pinned fork commit, shared with the Docker build and release.yml.
@@ -100,6 +124,17 @@ jobs:
           make install-python
           make install-homebrew-mac
           make install-jp-mac
+
+      # After `make install-python`, so that these replace the pinned release.
+      - name: install the caller's icpp-pro and icpp-candid
+        if: inputs.icpp-pro-ref
+        shell: bash -el {0}
+        env:
+          ICPP_PRO_REF: ${{ inputs.icpp-pro-ref }}
+          ICPP_CANDID_REF: ${{ inputs.icpp-candid-ref }}
+        run: |
+          python -m pip install "icpp-candid @ git+https://github.com/icppWorld/icpp-candid@$ICPP_CANDID_REF"
+          python -m pip install --no-deps "icpp-pro @ git+https://github.com/icppWorld/icpp-pro@$ICPP_PRO_REF"
 
       - name: versions
         shell: bash -l {0}
