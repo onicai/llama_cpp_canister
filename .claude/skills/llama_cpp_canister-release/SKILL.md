@@ -14,11 +14,14 @@ Follow these steps exactly in order. Abort and report on any failure.
 In your first message, tell the user every step that will need them, so that they can answer
 while they are there: the version (step 3), the release notes (step 4), starting
 `/code-review ultra` (step 6), merging the release PR (step 6) and starting the release
-workflow (step 7). Then go on with what does not depend on the answers.
+workflow (step 7). Then start with step 1, and ask again at a step
+whose answer you still need.
 
 Wait for CI and workflow runs in the background, one wait per run, with
 `gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>`, or with
-the maintainer's own wait tool when their instructions describe one.
+the maintainer's own wait tool when their instructions describe one. A non-zero exit is not yet a red run: the watch also ends on a
+failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
+and start the wait again unless the status is `completed`.
 
 ## 1. Pre-flight checks
 
@@ -244,7 +247,8 @@ Then, in this order:
    (`gh run list --repo onicai/llama_cpp_canister --commit <S>`): until then step 2 still sees
    the previous run. The path filters decide which runs; a fix outside them triggers none.
 2. Repeat step 2.
-3. Dispatch with the full sha of `S`. `release.yml` refuses to build when `main` has moved
+3. Dispatch only when the user has said to start the release workflow for this version, with the
+   full sha of `S`. `release.yml` refuses to build when `main` has moved
    past it, or while CI on `main` is still running:
 
 ```bash

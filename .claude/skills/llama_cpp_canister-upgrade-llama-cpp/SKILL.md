@@ -27,7 +27,8 @@ is the checklist. The latest upgrade note (`README-000<n>-<sha>.md`) shows how t
 - Work in the fork on a branch `onicai-<git-sha>` from the upstream tag, and cherry-pick the
   commits in the guide's order. Follow the fork's `AGENTS.md`: ASCII comments, a single-line
   message, the `Assisted-by:` trailer.
-- Push that branch. Pin its head in `version_fork.env`, with the commands in that file's header.
+- Push that branch. Pin its head in `version_fork.env`, with the commands in that file's
+  header, reading `origin/onicai-<git-sha>` where they say `origin/onicai`.
   CI and the Docker build fetch the pinned commit, so it must be on GitHub before the canister's
   branch is pushed.
 - Re-port the canister side, then go through every item of "Three classes of bug that upstream
@@ -38,8 +39,10 @@ is the checklist. The latest upgrade note (`README-000<n>-<sha>.md`) shows how t
 Go through the guide's gates in order, and do not skip to a deploy. In addition:
 
 - `cicd-mac` and `cicd-linux` are green on the pull request.
-- The replay of `test/test_ic0502_repro.py` passes on Qwen2.5-0.5B. `cicd-linux` skips it;
-  `make test-llm-wasm` runs it.
+- The replay of `test/test_ic0502_repro.py` passes on Qwen2.5-0.5B with a soak of
+  `IC0502_REPRO_CYCLES=50` or more: a dangling pointer can take tens of cycles to trap.
+  `cicd-linux` skips the replay, and `make test-llm-wasm` runs only 5 cycles unless you set the
+  variable.
 - The decision references are regenerated from the new fork commit, as the guide says. A changed
   exact-token baseline is explained, not just replaced.
 - The test completeness review of the guide has no open NONE.
@@ -53,7 +56,15 @@ Go through the guide's gates in order, and do not skip to a deploy. In addition:
 
 As steps 11 and 12 of the `new-feature-development` skill. After the merge, and with the
 maintainer's approval, replace the fork's `onicai` branch as "Branch management" in the guide
-says, and check that the commit in `version_fork.env` is still reachable from a branch: an
-unreachable one can be deleted by GitHub, and no released version could then be rebuilt.
+says, but push the old one as `onicai-<git-sha-old>` before you force-push `onicai`. Then check that
+both commits are on a pushed branch, else GitHub can delete them and no release that pins them could
+be rebuilt:
 
-Release a candidate (`rc`) first, and run the `release-test` workflow on it.
+```bash
+git -C src/llama_cpp_onicai_fork fetch origin
+git -C src/llama_cpp_onicai_fork branch -r --contains <FORK_COMMIT of the previous release tag>
+git -C src/llama_cpp_onicai_fork branch -r --contains <FORK_COMMIT of main>
+```
+
+The first release with the new llama.cpp is a candidate (`rc`), made with the
+`llama_cpp_canister-release` skill. Say so in your report.

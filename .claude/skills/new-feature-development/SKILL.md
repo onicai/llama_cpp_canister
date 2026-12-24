@@ -186,7 +186,7 @@ pytest -vv --network local --identity "$ICPP_PRO_TEST_IDENTITY" test/test_qwen2.
 
 ## 10. Commit
 
-Per `CLAUDE.md`: a single-line subject, then an `Assisted-by: <model name>` trailer
+A single-line subject, then an `Assisted-by: <model name>` trailer
 naming the model that helped, no `Co-Authored-By` trailer, never `--no-verify`. The
 same holds for commits in `src/llama_cpp_onicai_fork` (its `AGENTS.md` asks for the
 trailer too).
@@ -226,8 +226,10 @@ gh run list --repo onicai/llama_cpp_canister --commit <full sha>
 gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>
 ```
 
-Use the maintainer's own wait tool instead when their instructions describe one. Fix what
-fails, and review the fix before you push it.
+Use the maintainer's own wait tool instead when their instructions describe one. A non-zero exit is not yet a red run: the watch also ends on a
+failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
+and start the wait again unless the status is `completed`.
+Fix what fails, and review the fix before you push it.
 
-Merge only when the maintainer approved this pull request's merge. Otherwise stop at the
+Squash-merge, and only when the maintainer approved this pull request's merge. Otherwise stop at the
 ready pull request and ask.

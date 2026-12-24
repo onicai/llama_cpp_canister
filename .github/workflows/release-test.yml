@@ -10,6 +10,10 @@ on:
       tag:
         description: "Release to test (e.g. v0.26.0, or v0.27.0rc1). Empty: the latest release, which is never a prerelease"
         required: false
+      replay_cycles:
+        description: "Conversations in the IC0502 replay. 50 or more for the first release on a new llama.cpp"
+        required: false
+        default: "5"
   # A change to this workflow tests itself, on the latest release.
   push:
     branches-ignore:
@@ -50,6 +54,7 @@ jobs:
     env:
       REPO: ${{ github.repository }}
       ICPP_PRO_TEST_IDENTITY: llama-cpp-testing
+      IC0502_REPRO_CYCLES: ${{ inputs.replay_cycles || '5' }}
       # `icp network start` downloads the network-launcher via the GitHub API.
       ICP_CLI_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     defaults:
@@ -139,20 +144,22 @@ jobs:
           python -m scripts.upload --network local --canister llama_cpp --canister-filename models/model.gguf --filetype gguf --hf-sha256 "${{ matrix.model_sha256 }}" models/model.gguf
 
       # test__multi_turn_recall can trap with IC0502 on a local replica only. A run
-      # where it is the one failure gets one more try; anything else fails at once.
+      # where that trap is the one failure gets one more try; anything else, a wrong
+      # answer of that test included, fails at once.
       - name: Run ${{ matrix.test }}
         run: |
           cd "$RELEASE"
           run() { pytest -vv -rfE --network local --identity "$ICPP_PRO_TEST_IDENTITY" "${{ matrix.test }}" | tee "$RUNNER_TEMP/pytest.log"; }
           if run; then exit 0; fi
           failed=$(grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" || true)
-          if [ "$(grep -c . <<< "$failed")" = 1 ] && grep -q '::test__multi_turn_recall' <<< "$failed"; then
-            echo "::warning::only test__multi_turn_recall failed, a known local flake: running the tests again"
+          if [ "$(grep -c . <<< "$failed")" = 1 ] && grep -q '::test__multi_turn_recall' <<< "$failed" && grep -qE 'IC0502|heap out of bounds' "$RUNNER_TEMP/pytest.log"; then
+            echo "::warning::only test__multi_turn_recall failed, with IC0502, a known local flake: running the tests again"
             run
           else
             exit 1
           fi
 
+      # cancelled() covers a job that ran into its time limit.
       - name: Canister log on failure
-        if: failure()
+        if: failure() || cancelled()
         run: cd "$RELEASE" && icp canister logs llama_cpp -e local --identity "$ICPP_PRO_TEST_IDENTITY" | tail -100 || true

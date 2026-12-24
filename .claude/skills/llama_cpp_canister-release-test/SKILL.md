@@ -30,6 +30,12 @@ background, for up to 4 hours:
 gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>
 ```
 
+Use the maintainer's own wait tool instead when their instructions describe one. A non-zero exit is not yet a red run: the watch also ends on a
+failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
+and start the wait again unless the status is `completed`.
+
+For the first release on a new llama.cpp, add `-f replay_cycles=50`.
+
 Report the tag, the result of both jobs, whether a job warned that it re-ran the known
 `test__multi_turn_recall` flake, and the link to the run. On a failure, read the log
 (`gh run view <run id> --repo onicai/llama_cpp_canister --log-failed`) and report the cause.
