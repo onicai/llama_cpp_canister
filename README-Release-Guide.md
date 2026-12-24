@@ -100,7 +100,17 @@ After the workflow completes:
    ```bash
    shasum -a 256 build/llama_cpp.wasm   # must equal the sha256 in the release title/body
    ```
-4. Optionally deploy and run smoke tests. Since icpp-pro 6.0.0 pytest must be
+4. Test the zip in CI: run the `release-test` workflow with the tag. It checks the hashes,
+   deploys the wasm of the zip to a local network, uploads Qwen3-0.6B and runs
+   `test/test_qwen3.py`, and replays the funnAI conversations of `test/test_ic0502_repro.py`
+   on Qwen2.5-0.5B:
+   ```bash
+   gh workflow run release-test.yml --repo onicai/llama_cpp_canister -f tag=v<version>
+   ```
+   Add `-f replay_cycles=50` while `LLAMA_CPP_COMMIT` in the tag's `version_fork.env`
+   (`git show v<version>:version_fork.env`) differs from the one at the last full release (not an
+   rc) before that tag: every candidate on a new llama.cpp, and its final release.
+5. Optionally deploy and run smoke tests on your own machine. Since icpp-pro 6.0.0 pytest must be
    told which icp identity to run as, and it has to be the identity that
    deployed the canister (most endpoints are controller-only):
    ```bash

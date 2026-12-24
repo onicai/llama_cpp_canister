@@ -32,23 +32,27 @@ structure. Known good templates in this repo:
   `src/max_tokens.cpp`.
 - **Persistent state** → plain `static` / global C++ variables (orthogonal
   persistence; see `src/auth.cpp`, `src/max_tokens.cpp`). Note: timer state and
-  plain globals are wiped on upgrade unless intentionally persisted.
+  plain globals are wiped on upgrade unless saved, as `src/settings.{h,cpp}` does.
 
 Use the `Explore` subagent to locate the right precedent if unsure.
 
 ## 2. Clarify requirements with the user
 
 Resolve open design questions BEFORE coding (use `AskUserQuestion`):
-- Lifecycle: operator-driven start endpoint vs auto-start? (This repo has no
-  `canister_post_upgrade`; existing timers are operator-driven.)
+- Lifecycle: operator-driven start endpoint vs auto-start? (Existing timers are
+  operator-driven. `canister_post_upgrade` in `src/settings.cpp` re-arms the cleanup
+  timer when it was running.)
 - Return shape and error behavior (e.g. what to return when a feature is "off").
 - Naming convention (most endpoints are snake_case; RBAC ones are camelCase).
 
 ## 3. Create a feature branch
 
 ```bash
-git checkout -b feature/<name>   # off main
+git fetch origin && git checkout -b feature/<name> origin/main
 ```
+
+Use `fix/`, `docs/` or `chore/` instead of `feature/` where it fits. CI ignores branches
+named `release/v*`.
 
 ## 4. Implement
 
@@ -182,7 +186,7 @@ pytest -vv --network local --identity "$ICPP_PRO_TEST_IDENTITY" test/test_qwen2.
 
 ## 10. Commit
 
-Per `CLAUDE.md`: a single-line subject, then an `Assisted-by: <model name>` trailer
+A single-line subject, then an `Assisted-by: <model name>` trailer
 naming the model that helped, no `Co-Authored-By` trailer, never `--no-verify`. The
 same holds for commits in `src/llama_cpp_onicai_fork` (its `AGENTS.md` asks for the
 trailer too).
@@ -197,16 +201,41 @@ Before every push to the PR, on a larger change run `/simplify` first. Then run
 the reviews of the README's Contributing section in this order, each until it
 has nothing left to address:
 
-1. `coderabbit review --base main --agent` (never `--use-credits`: it bills).
-2. `/code-review` on the branch diff.
-3. `/security-review` on the branch diff.
+1. `/code-review` on the branch diff.
+2. `/security-review` on the branch diff.
 
 Commit the fixes they make, then push and open the PR into `main`
-(`git push -u origin feature/<name>`, `gh pr create`); its description lists
+(`git push -u origin HEAD`, `gh pr create`); its description lists
 what each review found and what was done about it. A vulnerability in a released version is
 handled as "Security vulnerabilities" in `README-Release-Guide.md` says: read it before you
 push or post anything about the flaw. CodeRabbit also reviews the PR on GitHub,
 except one that fixes such a vulnerability:
-handle its comments with `/coderabbit:autofix`, and let it review each update.
+handle its comments with `/coderabbit:autofix`. It never blocks a merge.
 When the change touches `CLAUDE.md`, skills or other instruction files, also run
 `/claude-api prompt-audit` on them.
+
+## 12. CI and merge
+
+`cicd-linux` (static checks, and the wasm QA against the Docker-built wasm) and `cicd-mac`
+(the native exact-token tests) start on a push that changes the paths they list; each takes
+45 to 55 minutes. When the pull request changes code, tests, or a build or deploy file
+(`wasi-shims/`, `icp.yaml` and `version_clang.txt` too, which the workflows do not list), both
+must be green on its head, or on an earlier commit since which only docs or skills changed
+(`git diff --stat <sha> HEAD`). When the paths kept one from starting, start it on the branch:
+`gh workflow run <cicd-linux.yml or cicd-mac.yml> --repo onicai/llama_cpp_canister --ref <branch>`.
+That run tests the branch's tip: wait for it by the URL the command prints.
+
+Wait for the runs in the background, one wait per run:
+
+```bash
+gh run list --repo onicai/llama_cpp_canister --commit <full sha>
+gh run watch --exit-status --interval 60 --repo onicai/llama_cpp_canister <run id>
+```
+
+Use the maintainer's own wait tool instead when their instructions describe one. A non-zero
+exit is not yet a red run: the watch also ends on a failed API call. Read `gh run view <run id> --repo onicai/llama_cpp_canister --json status,conclusion`,
+and start the wait again unless the status is `completed`.
+Fix what fails, and review the fix before you push it.
+
+Squash-merge, and only when the maintainer approved this pull request's merge. Otherwise stop at the
+ready pull request and ask.
